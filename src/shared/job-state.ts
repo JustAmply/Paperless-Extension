@@ -71,17 +71,20 @@ export function isJobVisible(
   displaySeconds: number,
   engaged = false,
 ): boolean {
-  if (job.dismissed) return false;
-  if (job.status !== 'accepted') return true;
+  return (
+    !job.dismissed && (engaged || now < jobVisibleUntil(job, displaySeconds))
+  );
+}
+
+export function jobVisibleUntil(job: Job, displaySeconds: number): number {
+  if (job.status !== 'accepted' || displaySeconds === 0) return Infinity;
   const task = job.importTask;
   if (
     task &&
     task.result?.status !== 'success' &&
     task.result?.status !== 'duplicate'
   )
-    return true;
+    return Infinity;
   const finishedAt = task?.checkedAt ?? job.completedAt ?? job.createdAt;
-  return (
-    displaySeconds === 0 || engaged || now < finishedAt + displaySeconds * 1000
-  );
+  return finishedAt + displaySeconds * 1000;
 }

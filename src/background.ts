@@ -8,6 +8,7 @@ import {
 import {
   forgetPdfViewers,
   listenForPdfViewers,
+  liveCaptureState,
   liveCaptures,
 } from './browser/pdf-viewer-lifecycle.js';
 import { configureNativePdfHandling } from './browser/native-fallback.js';
@@ -87,15 +88,17 @@ async function settings(): Promise<Settings | undefined> {
 }
 
 async function state(tabId?: number): Promise<State> {
-  const [config, jobs, sources] = await Promise.all([
+  const [config, jobs, captures] = await Promise.all([
     settings(),
     getJobs(),
-    tabId === undefined ? [] : liveCaptures(tabId),
+    tabId === undefined
+      ? { sources: [], hasEmbeddedPdf: false }
+      : liveCaptureState(tabId),
   ]);
   return {
     settings: { url: config?.url ?? '', configured: Boolean(config) },
     jobs,
-    sources,
+    ...captures,
   };
 }
 

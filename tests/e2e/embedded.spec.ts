@@ -220,6 +220,14 @@ test('uploads the visible invoice in a portal frame and a blank blob viewer with
     expect(
       await resumed?.evaluate(() => performance.timeOrigin),
     ).toBeGreaterThan(startedAt);
+    await portal.locator('iframe').evaluate((frame) => {
+      frame.style.opacity = '0';
+    });
+    await expect(popup.locator('#send-current')).toBeHidden();
+    await portal.locator('iframe').evaluate((frame) => {
+      frame.style.opacity = '1';
+    });
+    await expect(popup.locator('#send-current')).toBeEnabled();
     await popup.locator('#send-current').click();
     await expect(popup.locator('[data-status="accepted"]')).toHaveCount(1);
     expect(uploads).toEqual([invoice]);

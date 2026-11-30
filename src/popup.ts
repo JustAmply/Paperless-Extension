@@ -1,5 +1,6 @@
 import { localizeDocument, message, resolveMessage, t } from './shared/i18n.js';
-import { enqueue } from './data/jobs.js';
+import { enqueue, getJobs } from './data/jobs.js';
+import { DATA_CHANGES_CHANNEL, type DataChange } from './data/changes.js';
 import { getCapturedFile, prepareEmbeddedPdfTab } from './data/sources.js';
 import { request } from './shared/messaging.js';
 import {
@@ -26,6 +27,7 @@ import {
   hasImportWork,
   isPreviousUpload,
   isJobVisible,
+  jobVisibleUntil,
   successDisplaySeconds,
 } from './shared/job-state.js';
 
@@ -81,7 +83,6 @@ let currentPdf: Source | SourceInfo | undefined;
 let nativePdf: Promise<Source | undefined> | undefined;
 let localFileAccess = false;
 let staged = false;
-let polling = false;
 let uploadError = '';
 let uploadNotice = '';
 let windowTabs: Source[] = [];
@@ -89,6 +90,8 @@ let renderedJobs = '';
 let displaySeconds: number = DEFAULT_SUCCESS_DISPLAY_SECONDS;
 const webOrigins = ['https://*/*', 'http://*/*'];
 let allWebAccess = false;
+let expiryTimer: number | undefined;
+let embeddedProbe: number | undefined;
 
 function hasFileTabs(): boolean {
   return windowTabs.some((source) => source.url.startsWith('file:'));
@@ -323,6 +326,19 @@ function render(state: State): void {
   const visibleJobs = state.jobs.filter((job) =>
     isJobVisible(job, now, displaySeconds, engaged.has(job.id)),
   );
+  const expiresAt = visibleJobs.reduce(
+    (first, job) =>
+      engaged.has(job.id)
+        ? first
+        : Math.min(first, jobVisibleUntil(job, displaySeconds)),
+    Infinity,
+  );
+  clearTimeout(expiryTimer);
+  if (Number.isFinite(expiresAt))
+    expiryTimer = window.setTimeout(
+      () => render(currentState),
+      Math.max(0, expiresAt - Date.now()),
+    );
   ui.summary.hidden = !visibleJobs.length;
   ui.dismiss.hidden =
     !uploadError && !uploadNotice && !visibleJobs.some(canDismissJob);
@@ -356,7 +372,18 @@ function showUploadError(error: unknown): void {
   ui.dismiss.hidden = false;
 }
 
-async function refresh(): Promise<void> {
+type RefreshScope = 'jobs' | 'state';
+let pendingRefresh: RefreshScope | undefined;
+let refreshing: Promise<void> | undefined;
+let refreshTimer: number | undefined;
+let initialized = false;
+
+async function readState(scope: RefreshScope): Promise<void> {
+  if (scope === 'jobs') {
+    const jobs = await getJobs();
+    render({ ...currentState, jobs });
+    return;
+  }
   const tabId = activeSource?.tabId;
   const result = await request({
     target: 'background',
@@ -366,8 +393,61 @@ async function refresh(): Promise<void> {
   if (result.state) {
     currentPdf = await resolveCurrentPdf(result.state);
     render(result.state);
+    // An embedding page can change visibility or remove a frame without a
+    // navigation event. Keep checking only while it has an embedded capture.
+    if (result.state.hasEmbeddedPdf) {
+      embeddedProbe ??= window.setInterval(() => scheduleRefresh('state'), 500);
+    } else {
+      clearInterval(embeddedProbe);
+      embeddedProbe = undefined;
+    }
   }
 }
+
+function markRefresh(scope: RefreshScope): void {
+  if (scope === 'state' || !pendingRefresh) pendingRefresh = scope;
+}
+
+function readPending(): Promise<void> {
+  if (refreshing) return refreshing;
+  const scope = pendingRefresh;
+  pendingRefresh = undefined;
+  if (!scope) return Promise.resolve();
+  refreshing = readState(scope).finally(() => {
+    refreshing = undefined;
+    if (pendingRefresh) scheduleRefresh(pendingRefresh);
+  });
+  return refreshing;
+}
+
+function scheduleRefresh(scope: RefreshScope): void {
+  markRefresh(scope);
+  if (!initialized || refreshing || refreshTimer !== undefined) return;
+  // Group successive writes into one read while the runner drains a batch.
+  refreshTimer = window.setTimeout(() => {
+    refreshTimer = undefined;
+    void readPending().catch(showUploadError);
+  }, 16);
+}
+
+async function refresh(): Promise<void> {
+  markRefresh('state');
+  if (refreshing) await refreshing;
+  await readPending();
+}
+
+function refreshAfterLeavingRow(event: FocusEvent | MouseEvent): void {
+  const row = (event.target as Element).closest('li');
+  if (
+    !row ||
+    (event.relatedTarget instanceof Node && row.contains(event.relatedTarget))
+  )
+    return;
+  window.setTimeout(() => render(currentState), 0);
+}
+
+ui.jobs.addEventListener('focusout', refreshAfterLeavingRow);
+ui.jobs.addEventListener('mouseout', refreshAfterLeavingRow);
 
 async function start(input: File[] | Source): Promise<void> {
   if (staged || currentState.jobs.some(isActive)) return;
@@ -639,27 +719,52 @@ async function initialize(): Promise<void> {
   if (currentState.settings.configured)
     ui.save.textContent = t('uiSaveConnection');
   showSettings(!currentState.settings.configured);
+  initialized = true;
+  if (pendingRefresh) scheduleRefresh(pendingRefresh);
   if (currentState.jobs.some((job) => isActive(job) || hasImportWork(job)))
     await request({ target: 'background', type: 'process' });
-  window.setInterval(() => {
-    if (polling || staged) return;
-    polling = true;
-    void refresh()
-      .catch(showUploadError)
-      .finally(() => {
-        polling = false;
-      });
-  }, 500);
 }
 
-chrome.permissions.onAdded.addListener(() => {
-  nativePdf = undefined;
-  void updateWebAccess().catch(showUploadError);
+const changes = new BroadcastChannel(DATA_CHANGES_CHANNEL);
+changes.onmessage = ({ data }: MessageEvent<DataChange>) => {
+  if (data === 'jobs') scheduleRefresh('jobs');
+  if (data === 'sources' && activeSource) scheduleRefresh('state');
+};
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') scheduleRefresh('state');
 });
-chrome.permissions.onRemoved.addListener(() => {
-  nativePdf = undefined;
-  void updateWebAccess().catch(showUploadError);
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && 'settings' in changes) scheduleRefresh('state');
 });
+chrome.tabs.onUpdated.addListener((tabId, change) => {
+  if (
+    tabId !== currentTab?.id ||
+    (change.url === undefined && change.status !== 'complete')
+  )
+    return;
+  nativePdf = undefined;
+  scheduleRefresh('state');
+});
+chrome.tabs.onRemoved.addListener((tabId) => {
+  if (tabId !== currentTab?.id) return;
+  activeSource = undefined;
+  nativePdf = undefined;
+  scheduleRefresh('state');
+});
+
+function permissionsChanged(): void {
+  nativePdf = undefined;
+  void Promise.all([
+    updateWebAccess(),
+    currentTab && updateWindowTabs(currentTab.windowId),
+  ])
+    .then(() => scheduleRefresh('state'))
+    .catch(showUploadError);
+}
+
+chrome.permissions.onAdded.addListener(permissionsChanged);
+chrome.permissions.onRemoved.addListener(permissionsChanged);
 
 void initialize().catch((error: unknown) => {
   ui.fatal.textContent = resolveMessage(errorMessage(error));

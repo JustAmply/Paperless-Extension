@@ -65,6 +65,7 @@ export interface State {
   settings: { url: string; configured: boolean };
   jobs: Job[];
   sources: SourceInfo[];
+  hasEmbeddedPdf: boolean;
 }
 
 export type BackgroundRequest =

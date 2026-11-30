@@ -375,6 +375,46 @@ test('setup and file chooser upload work when the public API root redirects to S
   expect(uploads).toHaveLength(1);
 });
 
+test('an idle popup reacts to committed job changes without polling background state', async () => {
+  await connect();
+  await popup.reload();
+  await expect(popup.locator('#upload-panel')).toBeVisible();
+  const idleReads = await popup.evaluate(async () => {
+    let reads = 0;
+    const send = chrome.runtime.sendMessage;
+    chrome.runtime.sendMessage = new Proxy(send, {
+      apply(target, receiver, args) {
+        if (args[0]?.type === 'state') reads++;
+        return Reflect.apply(target, receiver, args);
+      },
+    });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 1_100));
+      return reads;
+    } finally {
+      chrome.runtime.sendMessage = send;
+    }
+  });
+  expect(idleReads).toBe(0);
+
+  const writer = await context.newPage();
+  await writer.goto(new URL('popup.css', popupUrl).href);
+  await writer.evaluate(async () => {
+    const { putJob } = (await import(
+      chrome.runtime.getURL('data/jobs.js')
+    )) as typeof import('../../src/data/jobs.js');
+    await putJob({
+      id: 'fixture',
+      name: 'Committed.pdf',
+      createdAt: Date.now(),
+      status: 'failed',
+      message: { key: 'fileUnavailable' },
+    });
+  });
+  await expect(popup.locator('#job-list')).toContainText('Committed.pdf');
+  expect(uploads).toHaveLength(0);
+});
+
 test('setup rejects invalid tokens and login redirects without saving settings or following the redirect', async () => {
   await popup.getByLabel('Paperless-Adresse').fill(baseUrl);
   await popup
@@ -824,6 +864,7 @@ test('dismissing results cannot alter an active batch', async () => {
 });
 
 test('successful imports disappear after a short delay and still prevent duplicate uploads', async () => {
+  await popup.clock.install();
   await useCurrentPdf();
   await connect();
   taskStatus = 'STARTED';
@@ -844,9 +885,7 @@ test('successful imports disappear after a short delay and still prevent duplica
   );
   await screenshot('import-success');
   await popup.locator('.document-link').focus();
-  await popup.clock.setSystemTime(Date.now() + 60_000);
-  // Wait past the next state refresh to verify focus prevents the row from vanishing.
-  await popup.waitForTimeout(750);
+  await popup.clock.fastForward(60_000);
   await expect(popup.locator('.document-link')).toBeFocused();
   await popup.keyboard.press('Shift+Tab');
   await expect(popup.locator('#job-list li')).toHaveCount(0);

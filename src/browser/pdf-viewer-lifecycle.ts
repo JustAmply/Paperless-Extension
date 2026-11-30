@@ -1,4 +1,5 @@
 import { capturedSources, deleteCaptures } from '../data/sources.js';
+import { notifyChange } from '../data/changes.js';
 import type { SourceInfo } from '../shared/model.js';
 import { documentSource } from '../shared/pdf.js';
 import { hostPermission } from '../shared/settings.js';
@@ -71,6 +72,7 @@ export function listenForPdfViewers(): void {
           viewer.nativeDocumentId = owner;
         }
         await persist(current);
+        notifyChange('sources');
       });
     },
     { url: [{ urlEquals: captureUrl }, { urlEquals: nativeViewer }] },
@@ -138,7 +140,7 @@ async function sweepCaptures(
   current: Viewer[],
   tabId?: number,
   tabClosed = false,
-): Promise<SourceInfo[]> {
+): Promise<{ sources: SourceInfo[]; hasEmbeddedPdf: boolean }> {
   // A native tab can outlive its portal. Its ID is different from the tab ID
   // in IndexedDB, so even a scoped sweep must include shared local viewer files.
   const captures = (await capturedSources()).filter(
@@ -174,6 +176,7 @@ async function sweepCaptures(
   const tabs = shared ? await chrome.tabs.query({}) : [];
   const byTab = new Map<number, SourceInfo | undefined>();
   const closed: SourceInfo[] = [];
+  let hasEmbeddedPdf = false;
   function offer(source: SourceInfo) {
     byTab.set(source.tabId, byTab.has(source.tabId) ? undefined : source);
   }
@@ -196,6 +199,8 @@ async function sweepCaptures(
         });
       }
     }
+    if (owner && source.embedded && source.tabId === tabId)
+      hasEmbeddedPdf = true;
     if (owner && owner !== 'inaccessible') offer(owner);
     if (!owner && !sharedView) closed.push(source);
   }
@@ -209,12 +214,19 @@ async function sweepCaptures(
     viewers = retained;
     await persist(retained);
   }
-  return [...byTab.values()].filter(
-    (source): source is SourceInfo =>
-      !!source && (tabId === undefined || source.tabId === tabId),
-  );
+  return {
+    sources: [...byTab.values()].filter(
+      (source): source is SourceInfo =>
+        !!source && (tabId === undefined || source.tabId === tabId),
+    ),
+    hasEmbeddedPdf,
+  };
 }
 
-export function liveCaptures(tabId?: number): Promise<SourceInfo[]> {
+export function liveCaptureState(tabId?: number) {
   return withViewers((current) => sweepCaptures(current, tabId));
+}
+
+export async function liveCaptures(tabId?: number): Promise<SourceInfo[]> {
+  return (await liveCaptureState(tabId)).sources;
 }

@@ -9,6 +9,7 @@ import {
   type ImportResult,
 } from '../shared/model.js';
 import { pdfName, validatePdf } from '../shared/pdf.js';
+import { notifyChange } from './changes.js';
 import { openDatabase as open } from './database.js';
 import { captureKey, type CaptureRecord } from './sources.js';
 import {
@@ -26,7 +27,10 @@ async function transaction<T>(
   return new Promise((resolve, reject) => {
     const tx = db.transaction('jobs', mode);
     const request = run(tx.objectStore('jobs'));
-    tx.oncomplete = () => resolve(request.result);
+    tx.oncomplete = () => {
+      resolve(request.result);
+      if (mode === 'readwrite') notifyChange('jobs');
+    };
     tx.onabort = () => reject(tx.error);
     tx.onerror = () => reject(tx.error);
   });
@@ -55,6 +59,7 @@ export async function finishJob(job: Job): Promise<void> {
     tx.oncomplete = () => resolve();
     tx.onabort = () => reject(tx.error);
   });
+  notifyChange('jobs');
 }
 
 export async function putJob(job: Job): Promise<void> {
@@ -131,6 +136,7 @@ export async function dismissResults(): Promise<void> {
     tx.oncomplete = () => resolve();
     tx.onabort = () => reject(tx.error);
   });
+  notifyChange('jobs');
 }
 
 export async function enqueue(
@@ -262,4 +268,5 @@ async function stage(
       reject(busy ? new UserError(message('waitForTransfer')) : tx.error);
     tx.onerror = () => reject(tx.error);
   });
+  notifyChange('jobs');
 }

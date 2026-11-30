@@ -6,6 +6,7 @@ import {
   writeLocalPdf,
 } from '../browser/local-pdf.js';
 import { openDatabase } from './database.js';
+import { notifyChange } from './changes.js';
 
 const MAX_CACHE_BYTES = 512 * 1024 * 1024;
 const MAX_CACHE_FILES = 25;
@@ -197,7 +198,10 @@ async function writeCapture(
           storeCapture();
       };
     }
-    tx.oncomplete = () => resolve(written);
+    tx.oncomplete = () => {
+      resolve(written);
+      if (written) notifyChange('sources');
+    };
     tx.onabort = () => reject(tx.error);
   });
 }
@@ -269,4 +273,5 @@ export async function deleteCaptures(sources: SourceInfo[]): Promise<void> {
     tx.oncomplete = () => resolve();
     tx.onabort = () => reject(tx.error);
   });
+  notifyChange('sources');
 }
