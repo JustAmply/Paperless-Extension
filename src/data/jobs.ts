@@ -108,7 +108,8 @@ export async function putJob(job: Job): Promise<void> {
 export async function updateImportResult(
   job: Job,
   result: ImportResult,
-): Promise<void> {
+): Promise<Job | undefined> {
+  let updated: Job | undefined;
   await transaction('readwrite', (store) => {
     const request = store.get(job.id);
     request.onsuccess = () => {
@@ -122,7 +123,7 @@ export async function updateImportResult(
       ) {
         const checkedAt = Date.now();
         const task = current.importTask;
-        store.put({
+        updated = {
           ...current,
           importTask: {
             ...task,
@@ -130,11 +131,13 @@ export async function updateImportResult(
             checkedAt,
             firstCheckedAt: task.firstCheckedAt ?? task.checkedAt ?? checkedAt,
           },
-        });
+        };
+        store.put(updated);
       }
     };
     return request;
   });
+  return updated;
 }
 
 export async function retryImport(

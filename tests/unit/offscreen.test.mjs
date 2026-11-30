@@ -38,7 +38,7 @@ function fixture({
     getJobs: async () => {
       queueReads++;
       const snapshot = [...jobs.values()].map((job) => structuredClone(job));
-      if (holdRead && snapshot.length === 0) {
+      if (holdRead) {
         const { wait, entered } = holdRead;
         holdRead = undefined;
         entered();
@@ -85,10 +85,12 @@ function fixture({
       return { status: 'success', message: 'Imported', documentId: 42 };
     },
     updateImportResult: async (job, result) => {
-      jobs.set(job.id, {
+      const updated = {
         ...jobs.get(job.id),
         importTask: { ...job.importTask, result, checkedAt: Date.now() },
-      });
+      };
+      jobs.set(job.id, updated);
+      return updated;
     },
   });
   return {
@@ -107,7 +109,7 @@ function fixture({
     importRequests: () => importRequests,
     queueReads: () => queueReads,
     badgeUpdates: () => badgeUpdates,
-    holdEmptyRead() {
+    holdQueueRead() {
       const { promise: wait, resolve: release } = Promise.withResolvers();
       const { promise: reached, resolve: entered } = Promise.withResolvers();
       holdRead = { wait, entered };
@@ -175,7 +177,7 @@ test('the same runner recovers a failed terminal transaction on its next run', a
 test('a start signal arriving during an empty queue read is not lost', async () => {
   const f = fixture();
   f.jobs.clear();
-  const { reached, release } = f.holdEmptyRead();
+  const { reached, release } = f.holdQueueRead();
   const running = f.run();
   await reached;
   f.queue('second');
@@ -294,7 +296,7 @@ test('the runner automatically confirms an accepted upload', async () => {
   assert.equal(f.jobs.get('first').status, 'accepted');
 });
 
-test('import checks fill a bounded number of slots after the sequential uploads', async () => {
+test('import checks fill a bounded number of slots without blocking the uploads', async () => {
   const { promise: wait, resolve: release } = Promise.withResolvers();
   const f = fixture({ beforeImport: () => wait });
   for (let index = 1; index < 12; index++) f.queue(String(index));
@@ -313,6 +315,34 @@ test('import checks fill a bounded number of slots after the sequential uploads'
       (job) => job.importTask.result.status === 'success',
     ),
   );
+});
+
+test('a queue snapshot in flight cannot reschedule a check that has just completed', async () => {
+  const check = Promise.withResolvers();
+  const f = fixture({ beforeImport: () => check.promise });
+  const job = f.jobs.get('first');
+  job.status = 'accepted';
+  job.importTask = {
+    taskId: 'old',
+    serverUrl: destination,
+    startedAt: Date.now(),
+  };
+  const running = f.run();
+  const tick = () => new Promise((resolve) => setImmediate(resolve));
+  await tick();
+  const read = f.holdQueueRead();
+  const resumed = f.run();
+  try {
+    await read.reached;
+    check.resolve();
+    await tick();
+    assert.equal(f.jobs.get('first').importTask.result.status, 'success');
+  } finally {
+    check.resolve();
+    read.release();
+    await Promise.all([running, resumed]);
+  }
+  assert.equal(f.importRequests(), 1);
 });
 
 test('expired automatic checks terminate without a GET or duplicate POST', async () => {

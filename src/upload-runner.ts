@@ -26,7 +26,7 @@ export function createUploadRunner(effects: {
   getFile(id: string, captured: boolean): Promise<Blob | undefined>;
   putJob(job: Job): Promise<void>;
   finishJob(job: Job): Promise<void>;
-  updateImportResult(job: Job, result: ImportResult): Promise<void>;
+  updateImportResult(job: Job, result: ImportResult): Promise<Job | undefined>;
   getSettings(): Promise<Settings | undefined>;
   validatePdf(file: Blob): Promise<void>;
   downloadPdf(url: string): Promise<PreparedPdf | undefined>;
@@ -157,7 +157,11 @@ export function createUploadRunner(effects: {
     return result;
   }
 
-  async function processBatch(queued: Job[], failed: boolean): Promise<void> {
+  async function processBatch(
+    queued: Job[],
+    failed: boolean,
+    onFinished: (job: Job) => void,
+  ): Promise<void> {
     // Keep at most three PDFs in preparation, including the current upload.
     // Only the upload loop sends POSTs and commits terminal results in order.
     const prepared: Promise<PreparedPdf | undefined>[] = [];
@@ -171,6 +175,7 @@ export function createUploadRunner(effects: {
           prepared.push(pdf);
         }
         const result = await processJob(job, prepared.shift()!);
+        onFinished(result);
         const firstFailure = !failed && hasBadgeFailure(result);
         failed ||= firstFailure;
         if (firstFailure || index === queued.length - 1) await notify();
@@ -185,7 +190,7 @@ export function createUploadRunner(effects: {
   let wake: (() => void) | undefined;
   let requestCount = 0;
 
-  async function processImport(job: Job): Promise<void> {
+  async function processImport(job: Job): Promise<Job | undefined> {
     const task = job.importTask;
     if (!task) return;
     let result: ImportResult;
@@ -203,98 +208,109 @@ export function createUploadRunner(effects: {
           ? await checkImport(settings, task.taskId)
           : { status: 'unavailable', message: message('uploadOtherServer') };
     }
-    await updateImportResult(job, result);
+    const updated = await updateImportResult(job, result);
     if (
-      !job.dismissed &&
+      updated &&
+      !updated.dismissed &&
       (task.result?.status === 'failure') !== (result.status === 'failure')
     )
       await notify();
+    return updated;
   }
 
-  async function checkDueImports(
-    imports: Job[],
-    now: number,
-    requestAtRead: number,
-  ): Promise<void> {
-    let next = 0;
-    let failed = false;
-    async function checkNext(): Promise<void> {
-      while (!failed && requestCount === requestAtRead) {
-        const job = imports[next];
-        if (!job || nextImportCheck(job) > now) return;
-        next++;
-        try {
-          await processImport(job);
-        } catch (error) {
-          failed = true;
-          throw error;
-        }
-      }
-    }
-    // Keep ownership of every started GET until its result is persisted.
-    const checks = await Promise.allSettled(
-      Array.from(
-        { length: Math.min(MAX_CONCURRENT_IMPORT_CHECKS, imports.length) },
-        checkNext,
-      ),
-    );
-    const rejection = checks.find((check) => check.status === 'rejected');
-    if (rejection) throw rejection.reason;
-  }
-
-  async function waitForCheck(check: Promise<void>): Promise<boolean> {
-    const interrupted = new Promise<boolean>((resolve) => {
-      wake = () => resolve(false);
+  function waitForWork(nextCheck: number): Promise<void> {
+    return new Promise((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      wake = () => {
+        clearTimeout(timer);
+        wake = undefined;
+        resolve();
+      };
+      if (Number.isFinite(nextCheck))
+        timer = setTimeout(wake, Math.max(0, nextCheck - Date.now()));
     });
-    try {
-      return await Promise.race([check.then(() => true), interrupted]);
-    } finally {
-      wake = undefined;
-    }
   }
 
   async function drain(): Promise<number> {
     await recover();
-    let checking: Promise<void> | undefined;
+    const imports = new Map<string, Job>();
+    const checks = new Map<string, Promise<void>>();
+    let batch: Promise<void> | undefined;
+    let readQueue = true;
+    let requestAtRead = requestCount;
+    let failure: { error: unknown } | undefined;
+
+    function track(job: Job | undefined): void {
+      if (!job || !hasImportWork(job)) return;
+      imports.set(job.id, job);
+      wake?.();
+    }
+
+    async function sendBatch(queued: Job[], failed: boolean): Promise<void> {
+      try {
+        await processBatch(queued, failed, track);
+      } catch (error) {
+        failure ??= { error };
+      } finally {
+        batch = undefined;
+        readQueue = true;
+        wake?.();
+      }
+    }
+
+    async function check(job: Job): Promise<void> {
+      try {
+        track(await processImport(job));
+      } catch (error) {
+        failure ??= { error };
+      } finally {
+        checks.delete(job.id);
+        wake?.();
+      }
+    }
+
+    function startDueChecks(): number {
+      while (checks.size < MAX_CONCURRENT_IMPORT_CHECKS) {
+        let next: Job | undefined;
+        let due = Infinity;
+        for (const job of imports.values()) {
+          const time = nextImportCheck(job);
+          if (time >= due) continue;
+          next = job;
+          due = time;
+          if (due === 0) break;
+        }
+        if (!next || due > Date.now()) return due;
+        imports.delete(next.id);
+        checks.set(next.id, check(next));
+      }
+      return Infinity;
+    }
+
     try {
       while (true) {
-        const requestAtRead = requestCount;
-        const jobs = await getJobs();
-        const queued = jobs.filter((job) => job.status === 'queued');
-        if (queued.length) {
-          // Staging and dismissal cannot replace jobs while this batch is active.
-          await processBatch(queued, jobs.some(hasBadgeFailure));
-          continue;
+        if (failure) throw failure.error;
+        if (!batch && (readQueue || requestAtRead !== requestCount)) {
+          requestAtRead = requestCount;
+          // A check may persist a newer result while this snapshot is read.
+          const checking = new Set(checks.keys());
+          const jobs = await getJobs();
+          if (failure || requestAtRead !== requestCount) continue;
+          readQueue = false;
+          for (const id of imports.keys())
+            if (!checking.has(id)) imports.delete(id);
+          for (const job of jobs) if (!checking.has(job.id)) track(job);
+          const queued = jobs.filter((job) => job.status === 'queued');
+          if (queued.length)
+            batch = sendBatch(queued, jobs.some(hasBadgeFailure));
         }
-        if (requestCount !== requestAtRead) continue;
-        if (!checking) {
-          const imports = jobs
-            .filter(hasImportWork)
-            .sort((a, b) => nextImportCheck(a) - nextImportCheck(b));
-          const pending = imports[0];
-          if (!pending) return requestAtRead;
-          const now = Date.now();
-          const delay = nextImportCheck(pending) - now;
-          if (delay > 0) {
-            await new Promise<void>((resolve) => {
-              const finish = () => {
-                clearTimeout(timer);
-                wake = undefined;
-                resolve();
-              };
-              const timer = setTimeout(finish, delay);
-              wake = finish;
-            });
-            continue;
-          }
-          checking = checkDueImports(imports, now, requestAtRead);
-        }
-        // A start signal wakes uploads while the current GETs finish.
-        if (await waitForCheck(checking)) checking = undefined;
+        const nextCheck = startDueChecks();
+        if (!batch && !checks.size && !imports.size) return requestAtRead;
+        await waitForWork(nextCheck);
       }
     } finally {
-      // Keep ownership of any in-flight check even if processing fails.
-      await checking?.catch(() => undefined);
+      // Leave durable state to the next runner only after our requests settle.
+      await Promise.allSettled([batch, ...checks.values()]);
     }
   }
 

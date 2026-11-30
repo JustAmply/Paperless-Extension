@@ -771,6 +771,7 @@ test('an offscreen upload completes after its popup closes', async () => {
 test('a multi-file batch waits for each upload before starting the next', async () => {
   await connect();
   slow = true;
+  taskStatus = 'PENDING';
   const chooser = popup.waitForEvent('filechooser');
   await popup.getByRole('button', { name: 'Dateien wählen' }).click();
   await (
@@ -791,6 +792,19 @@ test('a multi-file batch waits for each upload before starting the next', async 
   await expect(
     popup.locator('#job-list [data-status="accepted"]'),
   ).toContainText('First.pdf');
+  await expect(
+    popup.locator('#job-list [data-status="uploading"]'),
+  ).toContainText('Second.pdf');
+  const firstImport = popup
+    .locator('#job-list li')
+    .filter({ hasText: 'First.pdf' });
+  await expect(
+    firstImport.locator('[data-import-status="pending"]'),
+  ).toBeVisible();
+  taskStatus = 'SUCCESS';
+  await expect(
+    firstImport.locator('[data-import-status="success"]'),
+  ).toBeVisible();
   await expect(
     popup.locator('#job-list [data-status="uploading"]'),
   ).toContainText('Second.pdf');
@@ -1097,11 +1111,12 @@ test('an in-flight import remains tracked while another batch uploads', async ()
   slowTask = true;
   await chooseFile('Old.pdf');
   await expect.poll(() => taskRequests).toBe(1);
-  await chooseFile('New.pdf');
-  await expect(popup.locator('#job-list')).toContainText('New.pdf');
-  await expect.poll(() => uploads.length).toBe(2);
-  expect(taskRequests).toBe(1);
   slowTask = false;
+  await chooseFile('New.pdf');
+  const newJob = popup.locator('#job-list li').filter({ hasText: 'New.pdf' });
+  await expect(newJob.locator('[data-import-status="success"]')).toBeVisible();
+  await expect(popup.locator('[data-import-status="success"]')).toHaveCount(1);
+  expect(taskRequests).toBe(2);
   releaseTask?.();
   await expect(popup.locator('[data-import-status="success"]')).toHaveCount(2);
   await popup.reload();
