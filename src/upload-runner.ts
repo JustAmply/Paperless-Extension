@@ -14,6 +14,12 @@ import {
 } from './shared/job-state.js';
 
 const MAX_CONCURRENT_IMPORT_CHECKS = 4;
+const MAX_PREPARED_UPLOADS = 3;
+
+interface PreparedPdf {
+  file: Blob;
+  name: string;
+}
 
 export function createUploadRunner(effects: {
   getJobs(): Promise<Job[]>;
@@ -23,7 +29,7 @@ export function createUploadRunner(effects: {
   updateImportResult(job: Job, result: ImportResult): Promise<void>;
   getSettings(): Promise<Settings | undefined>;
   validatePdf(file: Blob): Promise<void>;
-  downloadPdf(url: string): Promise<{ file: Blob; name: string } | undefined>;
+  downloadPdf(url: string): Promise<PreparedPdf | undefined>;
   uploadPdf(
     settings: Settings,
     file: Blob,
@@ -67,33 +73,36 @@ export function createUploadRunner(effects: {
     if (interrupted.length) await notify();
   }
 
-  async function transfer(job: Job): Promise<Job> {
+  async function jobSettings(job: Job): Promise<Settings> {
     const settings = await getSettings();
     if (!settings) throw new UserError(message('setupServer'));
     if (job.serverUrl !== settings.url)
       throw new UserError(message('destinationChanged'));
+    return settings;
+  }
+
+  async function prepare(job: Job): Promise<PreparedPdf | undefined> {
     const captured = job.source?.fingerprint !== undefined;
-    let file = await getFile(job.id, captured);
-    if (!file && captured) throw new UserError(message('cacheUnavailable'));
-    if (!file && job.source) {
-      await putJob({
-        ...job,
-        status: 'downloading',
-        message: message('fetchingOpenPdf'),
-      });
-      const pdf = await downloadPdf(job.source.url);
-      if (!pdf) {
-        return {
-          ...job,
-          status: 'skipped',
-          message: message('sourceNotPdf'),
-        };
-      }
-      file = pdf.file;
-      job.name = pdf.name;
+    const file = await getFile(job.id, captured);
+    if (file) {
+      await validatePdf(file);
+      return { file, name: job.name };
     }
-    if (!file) throw new UserError(message('fileUnavailable'));
-    await validatePdf(file);
+    if (captured) throw new UserError(message('cacheUnavailable'));
+    if (!job.source) throw new UserError(message('fileUnavailable'));
+    await jobSettings(job);
+    await putJob({
+      ...job,
+      status: 'downloading',
+      message: message('fetchingOpenPdf'),
+    });
+    const pdf = await downloadPdf(job.source.url);
+    if (pdf) await validatePdf(pdf.file);
+    return pdf;
+  }
+
+  async function transfer(job: Job, file: Blob): Promise<Job> {
+    const settings = await jobSettings(job);
     await putJob({
       ...job,
       status: 'uploading',
@@ -119,10 +128,23 @@ export function createUploadRunner(effects: {
     };
   }
 
-  async function processJob(job: Job): Promise<Job> {
+  async function processJob(
+    job: Job,
+    prepared: Promise<PreparedPdf | undefined>,
+  ): Promise<Job> {
     let result: Job;
     try {
-      result = await transfer(job);
+      const pdf = await prepared;
+      if (pdf) {
+        job = { ...job, name: pdf.name };
+        result = await transfer(job, pdf.file);
+      } else {
+        result = {
+          ...job,
+          status: 'skipped',
+          message: message('sourceNotPdf'),
+        };
+      }
     } catch (error) {
       result = { ...job, status: 'failed', message: errorMessage(error) };
     }
@@ -133,6 +155,30 @@ export function createUploadRunner(effects: {
       await finishJob(result);
     }
     return result;
+  }
+
+  async function processBatch(queued: Job[], failed: boolean): Promise<void> {
+    // Keep at most three PDFs in preparation, including the current upload.
+    // Only the upload loop sends POSTs and commits terminal results in order.
+    const prepared: Promise<PreparedPdf | undefined>[] = [];
+    let next = 0;
+    try {
+      for (const [index, job] of queued.entries()) {
+        while (prepared.length < MAX_PREPARED_UPLOADS && next < queued.length) {
+          const pdf = prepare(queued[next++]!);
+          // A later preparation can fail before the loop reaches its job.
+          void pdf.catch(() => undefined);
+          prepared.push(pdf);
+        }
+        const result = await processJob(job, prepared.shift()!);
+        const firstFailure = !failed && hasBadgeFailure(result);
+        failed ||= firstFailure;
+        if (firstFailure || index === queued.length - 1) await notify();
+      }
+    } finally {
+      // Do not recover started downloads while they still belong to this runner.
+      await Promise.allSettled(prepared);
+    }
   }
 
   let running: Promise<void> | undefined;
@@ -217,13 +263,7 @@ export function createUploadRunner(effects: {
         const queued = jobs.filter((job) => job.status === 'queued');
         if (queued.length) {
           // Staging and dismissal cannot replace jobs while this batch is active.
-          let failed = jobs.some(hasBadgeFailure);
-          for (const [index, job] of queued.entries()) {
-            const result = await processJob(job);
-            const firstFailure = !failed && hasBadgeFailure(result);
-            failed ||= firstFailure;
-            if (firstFailure || index === queued.length - 1) await notify();
-          }
+          await processBatch(queued, jobs.some(hasBadgeFailure));
           continue;
         }
         if (requestCount !== requestAtRead) continue;

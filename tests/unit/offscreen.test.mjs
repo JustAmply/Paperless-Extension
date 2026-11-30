@@ -10,10 +10,12 @@ function fixture({
   outcome = 'accepted',
   failNotification = false,
   beforeImport = async () => {},
+  downloadPdf = async () => undefined,
 } = {}) {
   const jobs = new Map();
   const files = new Set();
   const uploads = [];
+  const downloads = [];
   let importRequests = 0;
   let queueReads = 0;
   let badgeUpdates = 0;
@@ -65,7 +67,10 @@ function fixture({
         ? { status: outcome, taskId: 'fixture-task' }
         : { status: outcome };
     },
-    downloadPdf: async () => {},
+    downloadPdf: async (url) => {
+      downloads.push(url);
+      return downloadPdf(url);
+    },
     changed: async () => {
       badgeUpdates++;
       if (
@@ -91,6 +96,7 @@ function fixture({
     jobs,
     files,
     uploads,
+    downloads,
     queue,
     setServer(url) {
       serverUrl = url;
@@ -210,9 +216,73 @@ test('a missing staged capture fails without retrieving its source URL', async (
   };
   f.files.delete('first');
   await f.run();
+  assert.equal(f.downloads.length, 0);
   assert.equal(f.uploads.length, 0);
   assert.equal(f.jobs.get('first').status, 'failed');
   assert.deepEqual(f.jobs.get('first').message, { key: 'cacheUnavailable' });
+});
+
+test('prepares at most three sources and sends their POSTs in selection order', async () => {
+  const names = ['first', 'second', 'third', 'fourth'];
+  const urls = names.map((name) => `https://source.invalid/${name}.pdf`);
+  const gates = urls.map(() => Promise.withResolvers());
+  const f = fixture({
+    outcome: 'uncertain',
+    downloadPdf: (url) => gates[urls.indexOf(url)].promise,
+  });
+  for (const [index, name] of names.entries()) {
+    f.queue(name);
+    f.files.delete(name);
+    f.jobs.get(name).source = { url: urls[index], tabId: index };
+  }
+  const ready = (index) =>
+    gates[index].resolve({
+      file: new Blob(['%PDF-1.7']),
+      name: `${names[index]}.pdf`,
+    });
+  const running = f.run();
+  try {
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(f.downloads, urls.slice(0, 3));
+    assert.deepEqual(
+      [...f.jobs.values()].map(({ status }) => status),
+      ['downloading', 'downloading', 'downloading', 'queued'],
+    );
+    ready(2);
+    ready(1);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(f.uploads.length, 0);
+    assert.equal(f.downloads.length, 3);
+  } finally {
+    for (const index of [0, 1, 2, 3]) ready(index);
+    await running;
+  }
+  assert.deepEqual(f.downloads, urls);
+  assert.deepEqual(
+    f.uploads.map(({ name }) => name),
+    names.map((name) => `${name}.pdf`),
+  );
+});
+
+test('a source prepared for the old destination is never uploaded after settings change', async () => {
+  const gate = Promise.withResolvers();
+  const f = fixture({ downloadPdf: () => gate.promise });
+  f.files.delete('first');
+  f.jobs.get('first').source = {
+    url: 'https://source.invalid/one-use.pdf',
+    tabId: 7,
+  };
+  const running = f.run();
+  try {
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(f.downloads.length, 1);
+    f.setServer('https://replacement.invalid/');
+  } finally {
+    gate.resolve({ file: new Blob(['%PDF-1.7']), name: 'Source.pdf' });
+    await running;
+  }
+  assert.equal(f.uploads.length, 0);
+  assert.deepEqual(f.jobs.get('first').message, { key: 'destinationChanged' });
 });
 
 test('the runner automatically confirms an accepted upload', async () => {
