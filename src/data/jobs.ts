@@ -34,10 +34,7 @@ async function transaction<T>(
   return new Promise((resolve, reject) => {
     const tx = db.transaction('jobs', mode);
     const request = run(tx.objectStore('jobs'));
-    tx.oncomplete = () => {
-      resolve(request.result);
-      if (mode === 'readwrite') notifyChange('jobs');
-    };
+    tx.oncomplete = () => resolve(request.result);
     tx.onabort = () => reject(tx.error);
     tx.onerror = () => reject(tx.error);
   });
@@ -46,6 +43,24 @@ async function transaction<T>(
 export async function getJobs(): Promise<Job[]> {
   const jobs = await transaction<Job[]>('readonly', (store) => store.getAll());
   return jobs.sort((a, b) => a.createdAt - b.createdAt);
+}
+
+export async function getJobsById(ids: ReadonlySet<string>): Promise<Job[]> {
+  const db = await open();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('jobs');
+    const store = tx.objectStore('jobs');
+    const jobs: Job[] = [];
+    for (const id of ids) {
+      const read = store.get(id);
+      read.onsuccess = () => {
+        const job = read.result as Job | undefined;
+        if (job) jobs.push(job);
+      };
+    }
+    tx.oncomplete = () => resolve(jobs);
+    tx.onabort = () => reject(tx.error);
+  });
 }
 
 export async function getFile(
@@ -98,11 +113,12 @@ export async function finishJob(job: Job): Promise<void> {
     tx.oncomplete = () => resolve();
     tx.onabort = () => reject(tx.error);
   });
-  notifyChange('jobs');
+  notifyChange({ jobId: job.id });
 }
 
 export async function putJob(job: Job): Promise<void> {
   await transaction('readwrite', (store) => store.put(job));
+  notifyChange({ jobId: job.id });
 }
 
 export async function updateImportResult(
@@ -137,6 +153,7 @@ export async function updateImportResult(
     };
     return request;
   });
+  if (updated) notifyChange({ jobId: job.id });
   return updated;
 }
 
@@ -163,6 +180,7 @@ export async function retryImport(
     return request;
   });
   if (!scheduled) throw new UserError(message('cannotCheckAgain'));
+  notifyChange({ jobId: id });
 }
 
 export async function dismissResults(): Promise<void> {

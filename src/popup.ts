@@ -1,5 +1,5 @@
 import { localizeDocument, message, resolveMessage, t } from './shared/i18n.js';
-import { enqueue, getJobs } from './data/jobs.js';
+import { enqueue, getJobs, getJobsById } from './data/jobs.js';
 import { DATA_CHANGES_CHANNEL, type DataChange } from './data/changes.js';
 import { getCapturedFile, prepareEmbeddedPdfTab } from './data/sources.js';
 import { request } from './shared/messaging.js';
@@ -87,7 +87,13 @@ let staged = false;
 let uploadError = '';
 let uploadNotice = '';
 let windowTabs: Source[] = [];
-let renderedJobs = new Map<string, { key: string; row: HTMLLIElement }>();
+interface RenderedJob {
+  job: Job;
+  serverUrl: string;
+  key: string;
+  row: HTMLLIElement;
+}
+let renderedJobs = new Map<string, RenderedJob>();
 let displaySeconds: number = DEFAULT_SUCCESS_DISPLAY_SECONDS;
 const webOrigins = ['https://*/*', 'http://*/*'];
 let allWebAccess = false;
@@ -257,19 +263,20 @@ function renderJobs(jobs: Job[], serverUrl: string): void {
   const focusedId = ui.jobs.contains(active)
     ? active?.closest('li')?.dataset['jobId']
     : undefined;
-  const rows = new Map<string, { key: string; row: HTMLLIElement }>();
+  const rows = new Map<string, RenderedJob>();
   for (const job of jobs) {
-    const key = JSON.stringify([job, serverUrl]);
     const previous = renderedJobs.get(job.id);
-    rows.set(
-      job.id,
-      previous?.key === key
-        ? previous
-        : { key, row: renderJob(job, serverUrl) },
-    );
+    if (previous?.job === job && previous.serverUrl === serverUrl) {
+      rows.set(job.id, previous);
+      continue;
+    }
+    const key = JSON.stringify([job, serverUrl]);
+    const row =
+      previous?.key === key ? previous.row : renderJob(job, serverUrl);
+    rows.set(job.id, { job, serverUrl, key, row });
   }
   for (const [id, entry] of renderedJobs) {
-    if (rows.get(id) !== entry) entry.row.remove();
+    if (rows.get(id)?.row !== entry.row) entry.row.remove();
   }
   let next = ui.jobs.firstElementChild;
   for (const { row } of rows.values()) {
@@ -394,6 +401,8 @@ let pendingRefresh: RefreshScope | undefined;
 let refreshing: Promise<void> | undefined;
 let refreshTimer: number | undefined;
 let initialized = false;
+let pendingJobIds = new Set<string>();
+let reloadJobs = false;
 
 async function renderCaptureState(
   captures: CaptureState,
@@ -411,10 +420,28 @@ async function renderCaptureState(
   }
 }
 
+async function readChangedJobs(): Promise<Job[]> {
+  const ids = pendingJobIds;
+  const full = reloadJobs;
+  pendingJobIds = new Set();
+  reloadJobs = false;
+  if (full || !ids.size) return getJobs();
+  const changed = new Map((await getJobsById(ids)).map((job) => [job.id, job]));
+  let retained = 0;
+  const jobs = currentState.jobs.map((job) => {
+    const replacement = changed.get(job.id);
+    if (!replacement || replacement.createdAt !== job.createdAt) return job;
+    retained++;
+    return replacement;
+  });
+  // A new or missing ID means the membership may have changed mid-read.
+  return retained === ids.size ? jobs : getJobs();
+}
+
 async function readState(scope: RefreshScope): Promise<void> {
   if (scope === 'jobs') {
-    const jobs = await getJobs();
-    render({ ...currentState, jobs });
+    const jobs = await readChangedJobs();
+    if (!reloadJobs) render({ ...currentState, jobs });
     return;
   }
   const tabId = activeSource?.tabId;
@@ -429,6 +456,8 @@ async function readState(scope: RefreshScope): Promise<void> {
     }
     return;
   }
+  pendingJobIds.clear();
+  reloadJobs = false;
   const result = await request({
     target: 'background',
     type: 'state',
@@ -542,7 +571,7 @@ ui.form.addEventListener('submit', (event) => {
   void (async () => {
     try {
       if (!(await permission)) throw new UserError(message('uiSiteDenied'));
-      const result = await request({
+      await request({
         target: 'background',
         type: 'save',
         url,
@@ -550,7 +579,7 @@ ui.form.addEventListener('submit', (event) => {
       });
       await updateWebAccess();
       ui.token.value = '';
-      if (result.state) render(result.state);
+      await refresh();
       ui.settingsStatus.textContent = '';
       ui.save.textContent = t('uiSaveConnection');
       updateTokenField();
@@ -593,13 +622,13 @@ ui.displayDuration.addEventListener('change', () => {
 ui.dismiss.addEventListener('click', () => {
   if (staged || currentState.jobs.some(isActive)) return;
   void (async () => {
-    const result = await request({
+    await request({
       target: 'background',
       type: 'dismiss-results',
     });
     uploadError = '';
     uploadNotice = '';
-    if (result.state) render(result.state);
+    await refresh();
   })().catch(showUploadError);
 });
 ui.sendWindow.addEventListener('click', () => {
@@ -760,8 +789,15 @@ async function initialize(): Promise<void> {
 
 const changes = new BroadcastChannel(DATA_CHANGES_CHANNEL);
 changes.onmessage = ({ data }: MessageEvent<DataChange>) => {
-  if (data === 'jobs') scheduleRefresh('jobs');
-  if (data === 'sources' && activeSource) scheduleRefresh('sources');
+  if (data === 'sources') {
+    if (activeSource) scheduleRefresh('sources');
+    return;
+  }
+  if (data === 'jobs') {
+    pendingJobIds.clear();
+    reloadJobs = true;
+  } else pendingJobIds.add(data.jobId);
+  scheduleRefresh('jobs');
 };
 
 document.addEventListener('visibilitychange', () => {

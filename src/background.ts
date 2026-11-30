@@ -194,7 +194,7 @@ async function handle(
         throw new UserError(message('accessDenied'));
       await dismissResults();
       await badge();
-      return { ok: true, state: await state() };
+      return { ok: true };
     case 'retry-import': {
       if (sender.url !== chrome.runtime.getURL('popup.html'))
         throw new UserError(message('accessDenied'));
@@ -240,7 +240,7 @@ async function handle(
           origins: [hostPermission(previous.url)],
         });
       }
-      return { ok: true, state: await state() };
+      return { ok: true };
     }
     case 'process':
       await offscreen(true);

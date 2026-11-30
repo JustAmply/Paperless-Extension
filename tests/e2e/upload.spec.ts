@@ -422,6 +422,31 @@ test('an idle popup reacts to committed job changes without polling background s
   const untouched = await popup
     .locator('[data-job-id="untouched"]')
     .elementHandle();
+  await popup.evaluate(() => {
+    const body = document.body;
+    body.dataset.jobListReads = '0';
+    body.dataset.changedJobReads = '0';
+    const getAll = IDBObjectStore.prototype.getAll;
+    IDBObjectStore.prototype.getAll = new Proxy(getAll, {
+      apply(target, store, args) {
+        if (store.name === 'jobs')
+          body.dataset.jobListReads = String(
+            Number(body.dataset.jobListReads) + 1,
+          );
+        return Reflect.apply(target, store, args);
+      },
+    });
+    const get = IDBObjectStore.prototype.get;
+    IDBObjectStore.prototype.get = new Proxy(get, {
+      apply(target, store, args) {
+        if (store.name === 'jobs' && args[0] === 'fixture')
+          body.dataset.changedJobReads = String(
+            Number(body.dataset.changedJobReads) + 1,
+          );
+        return Reflect.apply(target, store, args);
+      },
+    });
+  });
   await writer.evaluate(async () => {
     const { getJobs, putJob } = (await import(
       chrome.runtime.getURL('data/jobs.js')
@@ -436,6 +461,14 @@ test('an idle popup reacts to committed job changes without polling background s
   await expect(popup.locator('[data-job-id="fixture"]')).toHaveAttribute(
     'data-status',
     'skipped',
+  );
+  await expect(popup.locator('body')).toHaveAttribute(
+    'data-job-list-reads',
+    '0',
+  );
+  await expect(popup.locator('body')).toHaveAttribute(
+    'data-changed-job-reads',
+    '1',
   );
   expect(
     await untouched?.evaluate(

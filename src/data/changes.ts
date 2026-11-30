@@ -1,6 +1,6 @@
 export const DATA_CHANGES_CHANNEL = 'paperless-upload-data-changes';
 
-export type DataChange = 'jobs' | 'sources';
+export type DataChange = 'jobs' | 'sources' | { jobId: string };
 
 let changes: BroadcastChannel | undefined;
 
