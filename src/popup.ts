@@ -357,7 +357,12 @@ function showUploadError(error: unknown): void {
 }
 
 async function refresh(): Promise<void> {
-  const result = await request({ target: 'background', type: 'state' });
+  const tabId = activeSource?.tabId;
+  const result = await request({
+    target: 'background',
+    type: 'state',
+    ...(tabId === undefined ? {} : { tabId }),
+  });
   if (result.state) {
     currentPdf = await resolveCurrentPdf(result.state);
     render(result.state);
@@ -620,9 +625,11 @@ async function initialize(): Promise<void> {
   }
   [currentTab] = await chrome.tabs.query({ active: true, currentWindow: true });
   activeSource = tabSource(currentTab);
-  if (currentTab) await updateWindowTabs(currentTab.windowId);
-  await updateWebAccess();
-  const preferences = await chrome.storage.local.get('successDisplaySeconds');
+  const [, , preferences] = await Promise.all([
+    currentTab && updateWindowTabs(currentTab.windowId),
+    updateWebAccess(),
+    chrome.storage.local.get('successDisplaySeconds'),
+  ]);
   displaySeconds = successDisplaySeconds(preferences['successDisplaySeconds']);
   ui.displayDuration.value = String(displaySeconds);
   await refresh();

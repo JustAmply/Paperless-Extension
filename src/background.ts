@@ -86,12 +86,16 @@ async function settings(): Promise<Settings | undefined> {
   return stored['settings'] as Settings | undefined;
 }
 
-async function state(): Promise<State> {
-  const config = await settings();
+async function state(tabId?: number): Promise<State> {
+  const [config, jobs, sources] = await Promise.all([
+    settings(),
+    getJobs(),
+    tabId === undefined ? [] : liveCaptures(tabId),
+  ]);
   return {
     settings: { url: config?.url ?? '', configured: Boolean(config) },
-    jobs: await getJobs(),
-    sources: await liveCaptures(),
+    jobs,
+    sources,
   };
 }
 
@@ -161,7 +165,7 @@ async function handle(
 ): Promise<BackgroundResponse> {
   switch (request.type) {
     case 'state':
-      return { ok: true, state: await state() };
+      return { ok: true, state: await state(request.tabId) };
     case 'capture-context': {
       const tabId = sender.tab?.id;
       if (
@@ -255,12 +259,11 @@ async function handle(
         return {
           ok: true,
           message: localNotice || message('noPdfTabs'),
-          state: await state(),
         };
       await enqueueWindow(sources, config.url);
       await offscreen(true);
       await badge().catch(() => undefined);
-      return { ok: true, message: localNotice, state: await state() };
+      return { ok: true, message: localNotice };
     }
     case 'changed':
       await badge();

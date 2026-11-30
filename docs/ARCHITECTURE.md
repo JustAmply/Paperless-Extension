@@ -21,7 +21,7 @@ The popup stages selected PDF blobs in IndexedDB and asks the background worker 
 
 The toolbar action opens the popup without staging a new job. Only **Aktuelle PDF hochladen**, file selection/drop, or the window action starts a new batch. Saving settings and granting local file access do not start uploads. Reopening the popup can resume jobs already queued by an earlier explicit action; accepted and uncertain results disable the matching current-tab action, while failed jobs require an explicit retry.
 
-The Chrome service worker owns connection settings, optional permissions, badges, and offscreen creation/closure. The popup stores its display preference separately in trusted local storage. The offscreen document owns requests because Chrome can terminate a worker whose fetch waits more than 30 seconds. It closes after the upload queue and bounded import checks are finished. A popup poll refreshes visible status every 500 ms only while that popup exists. Polling ends when the popup closes.
+The Chrome service worker owns connection settings, optional permissions, badges, and offscreen creation/closure. The popup stores its display preference separately in trusted local storage. The offscreen document owns requests because Chrome can terminate a worker whose fetch waits more than 30 seconds. It closes after the upload queue and bounded import checks are finished. A popup poll refreshes jobs and the PDF status of the active tab every 500 ms only while that popup exists. Polling ends when the popup closes.
 
 ## PDF response capture and display
 

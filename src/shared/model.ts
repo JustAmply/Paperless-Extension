@@ -68,7 +68,7 @@ export interface State {
 }
 
 export type BackgroundRequest =
-  | { target: 'background'; type: 'state' }
+  | { target: 'background'; type: 'state'; tabId?: number }
   | { target: 'background'; type: 'capture-context'; url: string }
   | { target: 'background'; type: 'dismiss-results' }
   | { target: 'background'; type: 'retry-import'; jobId: string }
