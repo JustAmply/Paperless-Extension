@@ -17,7 +17,7 @@ const MAX_CONCURRENT_IMPORT_CHECKS = 4;
 
 export function createUploadRunner(effects: {
   getJobs(): Promise<Job[]>;
-  getFile(id: string): Promise<Blob | undefined>;
+  getFile(id: string, captured: boolean): Promise<Blob | undefined>;
   putJob(job: Job): Promise<void>;
   finishJob(job: Job): Promise<void>;
   updateImportResult(job: Job, result: ImportResult): Promise<void>;
@@ -72,7 +72,9 @@ export function createUploadRunner(effects: {
     if (!settings) throw new UserError(message('setupServer'));
     if (job.serverUrl !== settings.url)
       throw new UserError(message('destinationChanged'));
-    let file = await getFile(job.id);
+    const captured = job.source?.fingerprint !== undefined;
+    let file = await getFile(job.id, captured);
+    if (!file && captured) throw new UserError(message('cacheUnavailable'));
     if (!file && job.source) {
       await putJob({
         ...job,

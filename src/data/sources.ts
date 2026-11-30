@@ -7,6 +7,11 @@ import {
 } from '../browser/local-pdf.js';
 import { openDatabase } from './database.js';
 import { notifyChange } from './changes.js';
+import {
+  capturedFileKey,
+  releaseCapturedFile,
+  type SourceFileKey,
+} from './captured-files.js';
 
 const MAX_CACHE_BYTES = 512 * 1024 * 1024;
 const MAX_CACHE_FILES = 25;
@@ -18,10 +23,13 @@ export interface CaptureRecord extends Source {
   name: string;
   createdAt: number;
   fileSize?: number;
+  bodyKey?: SourceFileKey;
   error?: LocalizedMessage | string;
 }
 
-export type CapturedPdf = Omit<CaptureRecord, 'fileSize'> & { file?: Blob };
+export type CapturedPdf = Omit<CaptureRecord, 'fileSize' | 'bodyKey'> & {
+  file?: Blob;
+};
 
 export function captureKey(source: Source): string | number {
   return source.documentId ?? source.tabId;
@@ -100,7 +108,7 @@ async function readCapture(
         resolve(undefined);
         return;
       }
-      const body = tx.objectStore('sourceFiles').get(key);
+      const body = tx.objectStore('sourceFiles').get(capturedFileKey(record));
       body.onsuccess = () => {
         const file = body.result as Blob | undefined;
         resolve(file && { record, file });
@@ -129,21 +137,27 @@ async function writeCapture(
 ): Promise<boolean> {
   const db = await openDatabase();
   const { file, ...metadata } = pdf;
-  const record = file ? { ...metadata, fileSize: file.size } : metadata;
   const key = captureKey(pdf);
+  const record: CaptureRecord = file
+    ? { ...metadata, fileSize: file.size, bodyKey: [key, crypto.randomUUID()] }
+    : metadata;
   return new Promise<boolean>((resolve, reject) => {
     let written = false;
-    const tx = db.transaction(['sources', 'sourceFiles'], 'readwrite');
+    const tx = db.transaction(
+      ['sources', 'sourceFiles', 'stagedCaptures'],
+      'readwrite',
+    );
     const store = tx.objectStore('sources');
     const files = tx.objectStore('sourceFiles');
-    const write = () => {
+    const write = (current: CaptureRecord | undefined) => {
       store.put(record, key);
+      if (current?.fileSize !== undefined)
+        releaseCapturedFile(tx, capturedFileKey(current));
       written = true;
     };
-    const storeCapture = () => {
+    const storeCapture = (current: CaptureRecord | undefined) => {
       if (!file) {
-        if (loadingFingerprint === undefined) files.delete(key);
-        write();
+        write(current);
         return;
       }
       // Only ready captures have a size. Loading and error records never
@@ -168,36 +182,30 @@ async function writeCapture(
             if (bytes <= MAX_CACHE_BYTES && count <= MAX_CACHE_FILES) break;
             bytes -= item.fileSize;
             count--;
-            const { fileSize: _size, ...metadata } = item;
-            const evicted = captureKey(item);
-            store.put({ ...metadata, error: unavailable }, evicted);
-            files.delete(evicted);
+            const { fileSize: _size, bodyKey: _key, ...metadata } = item;
+            store.put({ ...metadata, error: unavailable }, captureKey(item));
+            releaseCapturedFile(tx, capturedFileKey(item));
           }
         }
-        files.put(file, key);
-        write();
+        files.put(file, capturedFileKey(record));
+        write(current);
       };
     };
-    if (loadingFingerprint === undefined) {
-      // The first write from a new viewer supersedes its version 2 tab entry.
-      if (pdf.documentId) {
-        store.delete(pdf.tabId);
-        files.delete(pdf.tabId);
-      }
-      storeCapture();
-    } else {
-      const existing = store.get(key);
-      existing.onsuccess = () => {
-        const current = existing.result as CaptureRecord | undefined;
-        // Navigation or a newer capture may have invalidated the loading record.
-        if (
-          current?.fingerprint === loadingFingerprint &&
+    // The first write from a new viewer supersedes its version 2 tab entry.
+    if (pdf.documentId && loadingFingerprint === undefined)
+      removeCapture(tx, pdf.tabId);
+    const existing = store.get(key);
+    existing.onsuccess = () => {
+      const current = existing.result as CaptureRecord | undefined;
+      // Navigation or a newer capture may have invalidated the loading record.
+      if (
+        loadingFingerprint === undefined ||
+        (current?.fingerprint === loadingFingerprint &&
           current.fileSize === undefined &&
-          !current.error
-        )
-          storeCapture();
-      };
-    }
+          !current.error)
+      )
+        storeCapture(current);
+    };
     tx.oncomplete = () => {
       resolve(written);
       if (written) notifyChange('sources');
@@ -265,6 +273,17 @@ export async function capturedSources(
   });
 }
 
+function removeCapture(tx: IDBTransaction, key: string | number): void {
+  const store = tx.objectStore('sources');
+  const read = store.get(key);
+  store.delete(key);
+  read.onsuccess = () => {
+    const previous = read.result as CaptureRecord | undefined;
+    if (previous?.fileSize !== undefined)
+      releaseCapturedFile(tx, capturedFileKey(previous));
+  };
+}
+
 export async function deleteCaptures(sources: SourceInfo[]): Promise<void> {
   if (!sources.length) return;
   // Remove viewer files before their metadata so an interrupted cleanup can
@@ -278,14 +297,11 @@ export async function deleteCaptures(sources: SourceInfo[]): Promise<void> {
   );
   const db = await openDatabase();
   await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(['sources', 'sourceFiles'], 'readwrite');
-    const store = tx.objectStore('sources');
-    const files = tx.objectStore('sourceFiles');
-    for (const source of sources) {
-      const key = captureKey(source);
-      store.delete(key);
-      files.delete(key);
-    }
+    const tx = db.transaction(
+      ['sources', 'sourceFiles', 'stagedCaptures'],
+      'readwrite',
+    );
+    for (const source of sources) removeCapture(tx, captureKey(source));
     tx.oncomplete = () => resolve();
     tx.onabort = () => reject(tx.error);
   });

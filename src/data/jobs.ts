@@ -13,6 +13,11 @@ import { notifyChange } from './changes.js';
 import { openDatabase as open } from './database.js';
 import { captureKey, type CaptureRecord } from './sources.js';
 import {
+  capturedFileKey,
+  releaseCapturedFile,
+  type StagedCapture,
+} from './captured-files.js';
+import {
   canDismissJob,
   canRetryImport,
   hasImportWork,
@@ -41,20 +46,52 @@ export async function getJobs(): Promise<Job[]> {
   return jobs.sort((a, b) => a.createdAt - b.createdAt);
 }
 
-export async function getFile(id: string): Promise<Blob | undefined> {
+export async function getFile(
+  id: string,
+  captured = true,
+): Promise<Blob | undefined> {
   const db = await open();
   return new Promise((resolve, reject) => {
-    const request = db.transaction('files').objectStore('files').get(id);
-    request.onsuccess = () => resolve(request.result as Blob | undefined);
-    request.onerror = () => reject(request.error);
+    const tx = db.transaction(
+      captured ? ['stagedCaptures', 'sourceFiles', 'files'] : 'files',
+    );
+    const readFile = (store: IDBObjectStore, key: IDBValidKey) => {
+      const read = store.get(key);
+      read.onsuccess = () => resolve(read.result as Blob | undefined);
+    };
+    if (captured) {
+      const read = tx.objectStore('stagedCaptures').get(id);
+      read.onsuccess = () => {
+        const reference = read.result as StagedCapture | undefined;
+        if (reference)
+          readFile(tx.objectStore('sourceFiles'), reference.bodyKey);
+        else readFile(tx.objectStore('files'), id); // Older extensions staged a second Blob.
+      };
+    } else readFile(tx.objectStore('files'), id);
+    tx.onabort = () => reject(tx.error);
   });
 }
 
 export async function finishJob(job: Job): Promise<void> {
   const db = await open();
   await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(['jobs', 'files'], 'readwrite');
+    const captured = job.source?.fingerprint !== undefined;
+    const tx = db.transaction(
+      captured
+        ? ['jobs', 'files', 'sources', 'sourceFiles', 'stagedCaptures']
+        : ['jobs', 'files'],
+      'readwrite',
+    );
     tx.objectStore('jobs').put(job);
+    if (captured) {
+      const staged = tx.objectStore('stagedCaptures');
+      const read = staged.get(job.id);
+      staged.delete(job.id);
+      read.onsuccess = () => {
+        const reference = read.result as StagedCapture | undefined;
+        if (reference) releaseCapturedFile(tx, reference.bodyKey);
+      };
+    }
     tx.objectStore('files').delete(job.id);
     tx.oncomplete = () => resolve();
     tx.onabort = () => reject(tx.error);
@@ -176,11 +213,11 @@ async function stage(
   preserveUploads: boolean,
 ): Promise<void> {
   const db = await open();
+  const stores = ['jobs', 'files'];
+  if (entries.some((entry) => !(entry instanceof File)))
+    stores.push('sources', 'sourceFiles', 'stagedCaptures');
   await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(
-      ['jobs', 'files', 'sources', 'sourceFiles'],
-      'readwrite',
-    );
+    const tx = db.transaction(stores, 'readwrite');
     const store = tx.objectStore('jobs');
     const current = store.getAll();
     let busy = false;
@@ -249,10 +286,11 @@ async function stage(
               store.put(job);
               return;
             }
-            const body = tx.objectStore('sourceFiles').get(key);
+            const bodyKey = capturedFileKey(pdf);
+            const body = tx.objectStore('sourceFiles').getKey(bodyKey);
             body.onsuccess = () => {
-              const file = body.result as Blob | undefined;
-              if (file) tx.objectStore('files').put(file, job.id);
+              if (body.result !== undefined)
+                tx.objectStore('stagedCaptures').put({ bodyKey }, job.id);
               else {
                 job.status = 'failed';
                 job.message = message('cacheUnavailable');

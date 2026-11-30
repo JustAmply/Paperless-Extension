@@ -201,6 +201,20 @@ test('queued files cannot be sent to a different Paperless server', async () => 
   assert.deepEqual(f.jobs.get('first').message, { key: 'destinationChanged' });
 });
 
+test('a missing staged capture fails without retrieving its source URL', async () => {
+  const f = fixture();
+  f.jobs.get('first').source = {
+    url: 'https://fixture.invalid/one-use.pdf',
+    tabId: 7,
+    fingerprint: 'captured',
+  };
+  f.files.delete('first');
+  await f.run();
+  assert.equal(f.uploads.length, 0);
+  assert.equal(f.jobs.get('first').status, 'failed');
+  assert.deepEqual(f.jobs.get('first').message, { key: 'cacheUnavailable' });
+});
+
 test('the runner automatically confirms an accepted upload', async () => {
   const f = fixture();
   await f.run();

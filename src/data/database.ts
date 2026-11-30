@@ -4,7 +4,7 @@ let database: Promise<IDBDatabase> | undefined;
 
 export function openDatabase(): Promise<IDBDatabase> {
   database ??= new Promise((resolve, reject) => {
-    const request = indexedDB.open('paperless-upload', 5);
+    const request = indexedDB.open('paperless-upload', 6);
     request.onupgradeneeded = (event) => {
       const db = request.result;
       const tx = request.transaction!;
@@ -12,6 +12,7 @@ export function openDatabase(): Promise<IDBDatabase> {
         db.createObjectStore('jobs', { keyPath: 'id' });
         db.createObjectStore('files');
       }
+      db.createObjectStore('stagedCaptures').createIndex('bodyKey', 'bodyKey');
       // Version 2 used an inline tabId key. Keep those numeric keys in the
       // replacement store, which also accepts document IDs.
       const legacy =
@@ -22,7 +23,7 @@ export function openDatabase(): Promise<IDBDatabase> {
           ? db.createObjectStore('sources')
           : tx.objectStore('sources');
       if (event.oldVersion < 3) store.createIndex('tabId', 'tabId');
-      store.createIndex('viewerUrl', 'viewerUrl');
+      if (event.oldVersion < 5) store.createIndex('viewerUrl', 'viewerUrl');
       if (event.oldVersion >= 4) return;
       store.createIndex('fileSize', 'fileSize');
       const files = db.createObjectStore('sourceFiles');
