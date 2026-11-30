@@ -75,3 +75,15 @@ test('import checks are bounded by acceptance time and distinguish retryable fai
     assert.equal(hasImportWork(withResult(status)), false);
   assert.equal(hasImportWork({ ...job, status: 'uncertain' }), false);
 });
+
+test('one early pending recheck preserves the regular cadence and deadline', () => {
+  const checked = withResult('pending');
+  const pending = (firstCheckedAt, checkedAt) => ({
+    ...checked,
+    importTask: { ...checked.importTask, firstCheckedAt, checkedAt },
+  });
+  assert.equal(nextImportCheck(pending(3_000, 3_000)), 3_500);
+  assert.equal(nextImportCheck(pending(3_000, 3_600)), 8_000);
+  assert.equal(nextImportCheck(pending(3_000, 8_100)), 13_100);
+  assert.equal(nextImportCheck(pending(121_800, 121_800)), 122_000);
+});

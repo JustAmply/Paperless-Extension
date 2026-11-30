@@ -50,6 +50,7 @@ export interface Job {
     serverUrl: string;
     startedAt?: number;
     result?: ImportResult;
+    firstCheckedAt?: number;
     checkedAt?: number;
   };
 }

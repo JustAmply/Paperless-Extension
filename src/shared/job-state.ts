@@ -3,6 +3,8 @@ import type { Job } from './model.js';
 export const IMPORT_CHECK_WINDOW_MS = 120_000;
 export const SUCCESS_DISPLAY_SECONDS = [0, 8, 15, 30] as const;
 export const DEFAULT_SUCCESS_DISPLAY_SECONDS = 8;
+const IMPORT_CHECK_INTERVAL_MS = 5_000;
+const FIRST_PENDING_RECHECK_MS = 500;
 
 export function successDisplaySeconds(value: unknown): number {
   return (
@@ -36,10 +38,18 @@ export function importDeadline(job: Job): number {
 export function nextImportCheck(job: Job): number {
   const task = job.importTask;
   if (!task?.checkedAt) return 0;
-  return Math.min(
-    importDeadline(job),
-    task.checkedAt + (task.result?.retryable ? 15_000 : 5_000),
-  );
+  const deadline = importDeadline(job);
+  if (task.result?.retryable)
+    return Math.min(deadline, task.checkedAt + 15_000);
+  const first = task.firstCheckedAt;
+  if (task.result?.status === 'pending' && first !== undefined) {
+    if (task.checkedAt === first)
+      return Math.min(deadline, first + FIRST_PENDING_RECHECK_MS);
+    // Keep the original cadence when the early check also finds a pending task.
+    if (task.checkedAt < first + IMPORT_CHECK_INTERVAL_MS)
+      return Math.min(deadline, first + IMPORT_CHECK_INTERVAL_MS);
+  }
+  return Math.min(deadline, task.checkedAt + IMPORT_CHECK_INTERVAL_MS);
 }
 
 export function canDismissJob(job: Job): boolean {

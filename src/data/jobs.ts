@@ -118,9 +118,16 @@ export async function updateImportResult(
         current.importTask.taskId === job.importTask?.taskId &&
         current.importTask.serverUrl === job.importTask.serverUrl
       ) {
+        const checkedAt = Date.now();
+        const task = current.importTask;
         store.put({
           ...current,
-          importTask: { ...current.importTask, result, checkedAt: Date.now() },
+          importTask: {
+            ...task,
+            result,
+            checkedAt,
+            firstCheckedAt: task.firstCheckedAt ?? task.checkedAt ?? checkedAt,
+          },
         });
       }
     };

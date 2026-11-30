@@ -1058,16 +1058,32 @@ test('automatic import checks continue after closing the popup', async () => {
   expect(uploads).toHaveLength(1);
 });
 
-test('automatic import checks never query an old task on a new server', async () => {
+test('a short pending import is confirmed on the early follow-up', async () => {
   await connect();
   taskStatus = 'PENDING';
   await chooseFile();
-  await expect(popup.locator('[data-import-status="pending"]')).toBeVisible();
+  await expect.poll(() => taskRequests).toBe(1);
+  taskStatus = 'SUCCESS';
+  await expect(popup.locator('[data-import-status="success"]')).toBeVisible({
+    timeout: 3_000,
+  });
+  expect(taskRequests).toBe(2);
+  expect(uploads).toHaveLength(1);
+});
+
+test('automatic import checks never query an old task on a new server', async () => {
+  await connect();
+  taskStatus = 'PENDING';
+  slowTask = true;
+  await chooseFile();
+  await expect.poll(() => taskRequests).toBe(1);
   await popup.evaluate(async (url) => {
     await chrome.storage.local.set({
       settings: { url, token: 'new-fixture-token' },
     });
   }, new URL('/other-server/', baseUrl).href);
+  slowTask = false;
+  releaseTask?.();
   await expect(popup.locator('.job-message')).toContainText(
     'anderen Paperless-Server',
   );
