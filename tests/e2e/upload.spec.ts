@@ -410,8 +410,38 @@ test('an idle popup reacts to committed job changes without polling background s
       status: 'failed',
       message: { key: 'fileUnavailable' },
     });
+    await putJob({
+      id: 'untouched',
+      name: 'Untouched.pdf',
+      createdAt: Date.now() + 1,
+      status: 'failed',
+      message: { key: 'fileUnavailable' },
+    });
   });
   await expect(popup.locator('#job-list')).toContainText('Committed.pdf');
+  const untouched = await popup
+    .locator('[data-job-id="untouched"]')
+    .elementHandle();
+  await writer.evaluate(async () => {
+    const { getJobs, putJob } = (await import(
+      chrome.runtime.getURL('data/jobs.js')
+    )) as typeof import('../../src/data/jobs.js');
+    const job = (await getJobs()).find(({ id }) => id === 'fixture')!;
+    await putJob({
+      ...job,
+      status: 'skipped',
+      message: { key: 'sourceNotPdf' },
+    });
+  });
+  await expect(popup.locator('[data-job-id="fixture"]')).toHaveAttribute(
+    'data-status',
+    'skipped',
+  );
+  expect(
+    await untouched?.evaluate(
+      (row) => row === document.querySelector('[data-job-id="untouched"]'),
+    ),
+  ).toBe(true);
   expect(uploads).toHaveLength(0);
 });
 

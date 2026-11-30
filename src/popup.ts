@@ -86,7 +86,7 @@ let staged = false;
 let uploadError = '';
 let uploadNotice = '';
 let windowTabs: Source[] = [];
-let renderedJobs = '';
+let renderedJobs = new Map<string, { key: string; row: HTMLLIElement }>();
 let displaySeconds: number = DEFAULT_SUCCESS_DISPLAY_SECONDS;
 const webOrigins = ['https://*/*', 'http://*/*'];
 let allWebAccess = false;
@@ -251,6 +251,35 @@ function renderJob(job: Job, serverUrl: string): HTMLLIElement {
   return row;
 }
 
+function renderJobs(jobs: Job[], serverUrl: string): void {
+  const active = document.activeElement;
+  const focusedId = ui.jobs.contains(active)
+    ? active?.closest('li')?.dataset['jobId']
+    : undefined;
+  const rows = new Map<string, { key: string; row: HTMLLIElement }>();
+  for (const job of jobs) {
+    const key = JSON.stringify([job, serverUrl]);
+    const previous = renderedJobs.get(job.id);
+    rows.set(
+      job.id,
+      previous?.key === key
+        ? previous
+        : { key, row: renderJob(job, serverUrl) },
+    );
+  }
+  for (const [id, entry] of renderedJobs) {
+    if (rows.get(id) !== entry) entry.row.remove();
+  }
+  let next = ui.jobs.firstElementChild;
+  for (const { row } of rows.values()) {
+    if (row !== next) ui.jobs.insertBefore(row, next);
+    next = row.nextElementSibling;
+  }
+  renderedJobs = rows;
+  if (focusedId && document.activeElement !== active)
+    rows.get(focusedId)?.row.querySelector<HTMLElement>('a, button')?.focus();
+}
+
 function render(state: State): void {
   currentState = state;
   const paperlessUrl = state.settings.configured ? state.settings.url : null;
@@ -343,20 +372,7 @@ function render(state: State): void {
   ui.dismiss.hidden =
     !uploadError && !uploadNotice && !visibleJobs.some(canDismissJob);
   ui.dismiss.disabled = active;
-  const jobsKey = JSON.stringify([visibleJobs, state.settings.url]);
-  if (jobsKey !== renderedJobs) {
-    const focusedId = ui.jobs.contains(document.activeElement)
-      ? document.activeElement?.closest('li')?.dataset['jobId']
-      : undefined;
-    renderedJobs = jobsKey;
-    const rows = visibleJobs.map((job) => renderJob(job, state.settings.url));
-    ui.jobs.replaceChildren(...rows);
-    if (focusedId)
-      rows
-        .find((row) => row.dataset['jobId'] === focusedId)
-        ?.querySelector<HTMLElement>('a, button')
-        ?.focus();
-  }
+  renderJobs(visibleJobs, state.settings.url);
   ui.status.classList.toggle('error', Boolean(uploadError));
   ui.status.textContent =
     uploadError ||
