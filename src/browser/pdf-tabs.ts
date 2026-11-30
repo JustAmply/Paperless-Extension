@@ -9,7 +9,7 @@ import { documentSource, readableSource } from '../shared/pdf.js';
 import { hostPermission } from '../shared/settings.js';
 import { isLocalPdfViewer } from './local-pdf.js';
 
-const TAB_INSPECTION_BATCH_SIZE = 8;
+const MAX_CONCURRENT_TAB_INSPECTIONS = 8;
 
 export async function canAccessFileTabs(): Promise<boolean> {
   return (
@@ -132,26 +132,32 @@ export async function windowPdfs(
   if (origins.length && !(await chrome.permissions.contains({ origins }))) {
     throw new UserError(message('allowWebsites'));
   }
-  const pdfs = new Map<string, Source>();
   const capturesByTab = new Map(captured.map((pdf) => [pdf.tabId, pdf]));
   const candidates = sources.filter(
     (source) => !skippedLocalTabs || !source.url.startsWith('file:'),
   );
-  for (
-    let offset = 0;
-    offset < candidates.length;
-    offset += TAB_INSPECTION_BATCH_SIZE
-  ) {
-    const batch = candidates.slice(offset, offset + TAB_INSPECTION_BATCH_SIZE);
-    const results = await Promise.all(
-      batch.map((source) =>
-        detectTabPdf(source, capturesByTab.get(source.tabId)),
-      ),
-    );
-    for (const pdf of results) {
-      if (pdf && !('availability' in pdf && pdf.availability === 'loading'))
-        pdfs.set(sourceKey(pdf), pdf);
+  const results: (Source | SourceInfo | undefined)[] = [];
+  let next = 0;
+  async function inspectTabs(): Promise<void> {
+    while (next < candidates.length) {
+      const index = next++;
+      const source = candidates[index]!;
+      results[index] = await detectTabPdf(
+        source,
+        capturesByTab.get(source.tabId),
+      );
     }
+  }
+  await Promise.all(
+    Array.from(
+      { length: Math.min(MAX_CONCURRENT_TAB_INSPECTIONS, candidates.length) },
+      inspectTabs,
+    ),
+  );
+  const pdfs = new Map<string, Source>();
+  for (const pdf of results) {
+    if (pdf && !('availability' in pdf && pdf.availability === 'loading'))
+      pdfs.set(sourceKey(pdf), pdf);
   }
   return { sources: [...pdfs.values()], skippedLocalTabs };
 }

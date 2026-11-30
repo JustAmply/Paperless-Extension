@@ -236,7 +236,7 @@ test('inaccessible local tabs do not block web PDFs in the same window', async (
   });
 });
 
-test('window scans inspect bounded batches concurrently and retain tab order', async (t) => {
+test('window scans start the next tab when a slot frees up and retain tab order', async (t) => {
   const tabs = Array.from({ length: 10 }, (_, index) => ({
     id: index + 1,
     url: `https://files.example/document/${index + 1}`,
@@ -260,10 +260,13 @@ test('window scans inspect bounded batches concurrently and retain tab order', a
   const scan = windowPdfs(7);
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(pending.length, 8);
+  pending.pop()();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(pending.length, 8);
   for (const finish of pending.splice(0).reverse()) finish();
 
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(pending.length, 2);
+  assert.equal(pending.length, 1);
   for (const finish of pending.splice(0).reverse()) finish();
 
   assert.deepEqual(
