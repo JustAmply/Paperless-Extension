@@ -1014,6 +1014,8 @@ test('an in-flight import remains tracked while another batch uploads', async ()
   await expect.poll(() => taskRequests).toBe(1);
   await chooseFile('New.pdf');
   await expect(popup.locator('#job-list')).toContainText('New.pdf');
+  await expect.poll(() => uploads.length).toBe(2);
+  expect(taskRequests).toBe(1);
   slowTask = false;
   releaseTask?.();
   await expect(popup.locator('[data-import-status="success"]')).toHaveCount(2);

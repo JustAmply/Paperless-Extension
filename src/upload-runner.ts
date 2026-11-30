@@ -133,7 +133,7 @@ export function createUploadRunner(effects: {
 
   let running: Promise<void> | undefined;
   let wake: (() => void) | undefined;
-  let requested = false;
+  let requestCount = 0;
 
   async function processImport(job: Job): Promise<void> {
     const task = job.importTask;
@@ -161,60 +161,89 @@ export function createUploadRunner(effects: {
       await notify();
   }
 
-  async function drain(): Promise<void> {
+  async function checkDueImports(
+    imports: Job[],
+    now: number,
+    requestAtRead: number,
+  ): Promise<void> {
+    for (const job of imports) {
+      if (requestCount !== requestAtRead || nextImportCheck(job) > now) break;
+      await processImport(job);
+    }
+  }
+
+  async function waitForCheck(check: Promise<void>): Promise<boolean> {
+    const interrupted = new Promise<boolean>((resolve) => {
+      wake = () => resolve(false);
+    });
+    try {
+      return await Promise.race([check.then(() => true), interrupted]);
+    } finally {
+      wake = undefined;
+    }
+  }
+
+  async function drain(): Promise<number> {
     await recover();
-    while (true) {
-      requested = false;
-      const jobs = await getJobs();
-      const queued = jobs.filter((job) => job.status === 'queued');
-      if (queued.length) {
-        // Staging and dismissal cannot replace jobs while this batch is active.
-        let failed = jobs.some(hasBadgeFailure);
-        for (const [index, job] of queued.entries()) {
-          const result = await processJob(job);
-          const firstFailure = !failed && hasBadgeFailure(result);
-          failed ||= firstFailure;
-          if (firstFailure || index === queued.length - 1) await notify();
+    let checking: Promise<void> | undefined;
+    try {
+      while (true) {
+        const requestAtRead = requestCount;
+        const jobs = await getJobs();
+        const queued = jobs.filter((job) => job.status === 'queued');
+        if (queued.length) {
+          // Staging and dismissal cannot replace jobs while this batch is active.
+          let failed = jobs.some(hasBadgeFailure);
+          for (const [index, job] of queued.entries()) {
+            const result = await processJob(job);
+            const firstFailure = !failed && hasBadgeFailure(result);
+            failed ||= firstFailure;
+            if (firstFailure || index === queued.length - 1) await notify();
+          }
+          continue;
         }
-        continue;
+        if (requestCount !== requestAtRead) continue;
+        if (!checking) {
+          const imports = jobs
+            .filter(hasImportWork)
+            .sort((a, b) => nextImportCheck(a) - nextImportCheck(b));
+          const pending = imports[0];
+          if (!pending) return requestAtRead;
+          const now = Date.now();
+          const delay = nextImportCheck(pending) - now;
+          if (delay > 0) {
+            await new Promise<void>((resolve) => {
+              const finish = () => {
+                clearTimeout(timer);
+                wake = undefined;
+                resolve();
+              };
+              const timer = setTimeout(finish, delay);
+              wake = finish;
+            });
+            continue;
+          }
+          checking = checkDueImports(imports, now, requestAtRead);
+        }
+        // A start signal wakes the upload queue while the current GET finishes.
+        if (await waitForCheck(checking)) checking = undefined;
       }
-      const imports = jobs
-        .filter(hasImportWork)
-        .sort((a, b) => nextImportCheck(a) - nextImportCheck(b));
-      const pending = imports[0];
-      if (requested) continue;
-      if (!pending) return;
-      const now = Date.now();
-      const delay = nextImportCheck(pending) - now;
-      if (delay <= 0) {
-        for (const job of imports) {
-          if (requested || nextImportCheck(job) > now) break;
-          await processImport(job);
-        }
-      } else
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(() => {
-            wake = undefined;
-            resolve();
-          }, delay);
-          wake = () => {
-            clearTimeout(timer);
-            wake = undefined;
-            resolve();
-          };
-        });
+    } finally {
+      // Keep ownership of any in-flight check even if processing fails.
+      await checking?.catch(() => undefined);
     }
   }
 
   return {
     run() {
-      requested = true;
+      requestCount++;
       wake?.();
       running ??= (async () => {
         try {
+          let handled: number;
           do {
-            await drain();
-          } while (requested);
+            handled = await drain();
+          } while (handled !== requestCount);
         } finally {
           running = undefined;
         }

@@ -32,6 +32,7 @@ const initialized = chrome.storage.local.setAccessLevel({
   accessLevel: 'TRUSTED_CONTEXTS',
 });
 let lifecycle: Promise<unknown> = Promise.resolve();
+let badgeUpdate: Promise<void> = Promise.resolve();
 const pdfDispositions = new Map<number, { url: string; disposition: string }>();
 
 // The MIME handler can receive the PDF body without its Content-Disposition.
@@ -125,19 +126,33 @@ async function offscreen(start: boolean): Promise<void> {
   await operation;
 }
 
-async function badge(): Promise<void> {
-  const jobs = await getJobs();
-  const busy = jobs.some(isActive);
-  const failed = jobs.some(hasBadgeFailure);
-  await chrome.action.setBadgeText({
-    text: busy ? '…' : failed ? '×' : '',
-  });
-  await chrome.action.setTitle({
-    title: busy ? t('badgeBusy') : failed ? t('badgeCheck') : t('sendPdf'),
-  });
-  await chrome.action.setBadgeBackgroundColor({
-    color: failed ? '#9c452d' : '#005616',
-  });
+function badge(stopped = false): Promise<void> {
+  const operation = badgeUpdate
+    .catch(() => undefined)
+    .then(async () => {
+      const jobs = stopped ? [] : await getJobs();
+      const busy = jobs.some(isActive);
+      const failed = stopped || jobs.some(hasBadgeFailure);
+      await chrome.action.setBadgeText({
+        text: busy ? '…' : failed ? '×' : '',
+      });
+      await chrome.action.setTitle({
+        title: t(
+          stopped
+            ? 'badgeStopped'
+            : busy
+              ? 'badgeBusy'
+              : failed
+                ? 'badgeCheck'
+                : 'sendPdf',
+        ),
+      });
+      await chrome.action.setBadgeBackgroundColor({
+        color: failed ? '#9c452d' : '#005616',
+      });
+    });
+  badgeUpdate = operation;
+  return operation;
 }
 
 async function handle(
@@ -257,11 +272,7 @@ async function handle(
     case 'runner-stopped':
       if (sender.url !== chrome.runtime.getURL('offscreen.html'))
         throw new UserError(message('accessDenied'));
-      await chrome.action.setBadgeText({ text: '×' });
-      await chrome.action.setBadgeBackgroundColor({ color: '#9c452d' });
-      await chrome.action.setTitle({
-        title: t('badgeStopped'),
-      });
+      await badge(true);
       return { ok: true };
   }
 }
