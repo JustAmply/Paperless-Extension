@@ -6,7 +6,11 @@ import { createUploadRunner } from '../../dist/upload-runner.js';
 
 const destination = 'https://fixture.invalid/';
 
-function fixture({ outcome = 'accepted', failNotification = false } = {}) {
+function fixture({
+  outcome = 'accepted',
+  failNotification = false,
+  beforeImport = async () => {},
+} = {}) {
   const jobs = new Map();
   const files = new Set();
   const uploads = [];
@@ -72,6 +76,7 @@ function fixture({ outcome = 'accepted', failNotification = false } = {}) {
     },
     checkImport: async () => {
       importRequests++;
+      await beforeImport();
       return { status: 'success', message: 'Imported', documentId: 42 };
     },
     updateImportResult: async (job, result) => {
@@ -203,6 +208,27 @@ test('the runner automatically confirms an accepted upload', async () => {
   assert.equal(f.importRequests(), 1);
   assert.equal(f.jobs.get('first').importTask.result.status, 'success');
   assert.equal(f.jobs.get('first').status, 'accepted');
+});
+
+test('import checks fill a bounded number of slots after the sequential uploads', async () => {
+  const { promise: wait, resolve: release } = Promise.withResolvers();
+  const f = fixture({ beforeImport: () => wait });
+  for (let index = 1; index < 12; index++) f.queue(String(index));
+  const running = f.run();
+  try {
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(f.uploads.length, 12);
+    assert.equal(f.importRequests(), 4);
+  } finally {
+    release();
+    await running;
+  }
+  assert.equal(f.importRequests(), 12);
+  assert.ok(
+    [...f.jobs.values()].every(
+      (job) => job.importTask.result.status === 'success',
+    ),
+  );
 });
 
 test('expired automatic checks terminate without a GET or duplicate POST', async () => {

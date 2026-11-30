@@ -13,6 +13,8 @@ import {
   nextImportCheck,
 } from './shared/job-state.js';
 
+const MAX_CONCURRENT_IMPORT_CHECKS = 4;
+
 export function createUploadRunner(effects: {
   getJobs(): Promise<Job[]>;
   getFile(id: string): Promise<Blob | undefined>;
@@ -166,10 +168,30 @@ export function createUploadRunner(effects: {
     now: number,
     requestAtRead: number,
   ): Promise<void> {
-    for (const job of imports) {
-      if (requestCount !== requestAtRead || nextImportCheck(job) > now) break;
-      await processImport(job);
+    let next = 0;
+    let failed = false;
+    async function checkNext(): Promise<void> {
+      while (!failed && requestCount === requestAtRead) {
+        const job = imports[next];
+        if (!job || nextImportCheck(job) > now) return;
+        next++;
+        try {
+          await processImport(job);
+        } catch (error) {
+          failed = true;
+          throw error;
+        }
+      }
     }
+    // Keep ownership of every started GET until its result is persisted.
+    const checks = await Promise.allSettled(
+      Array.from(
+        { length: Math.min(MAX_CONCURRENT_IMPORT_CHECKS, imports.length) },
+        checkNext,
+      ),
+    );
+    const rejection = checks.find((check) => check.status === 'rejected');
+    if (rejection) throw rejection.reason;
   }
 
   async function waitForCheck(check: Promise<void>): Promise<boolean> {
@@ -225,7 +247,7 @@ export function createUploadRunner(effects: {
           }
           checking = checkDueImports(imports, now, requestAtRead);
         }
-        // A start signal wakes the upload queue while the current GET finishes.
+        // A start signal wakes uploads while the current GETs finish.
         if (await waitForCheck(checking)) checking = undefined;
       }
     } finally {
