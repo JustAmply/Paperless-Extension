@@ -1,5 +1,5 @@
 import { browserLocale } from './locale.js';
-import type { CapturedPdf } from '../../src/data/sources.js';
+import type { CaptureRecord } from '../../src/data/sources.js';
 import {
   chromium,
   expect,
@@ -236,7 +236,7 @@ for (const sourceType of ['get', 'post', 'single-use', 'blob'] as const) {
           });
           try {
             return await new Promise<
-              (Pick<CapturedPdf, 'tabId' | 'error'> & { size: number })[]
+              (Pick<CaptureRecord, 'tabId' | 'error'> & { size: number })[]
             >((resolve, reject) => {
               const request = db
                 .transaction('sources')
@@ -244,9 +244,9 @@ for (const sourceType of ['get', 'post', 'single-use', 'blob'] as const) {
                 .getAll();
               request.onsuccess = () =>
                 resolve(
-                  request.result.map((item: CapturedPdf) => ({
+                  request.result.map((item: CaptureRecord) => ({
                     tabId: item.tabId,
-                    size: item.file?.size ?? 0,
+                    size: item.fileSize ?? 0,
                     ...(item.error ? { error: item.error } : {}),
                   })),
                 );

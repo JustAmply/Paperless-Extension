@@ -10,40 +10,40 @@ import { openDatabase } from './database.js';
 const MAX_CACHE_BYTES = 512 * 1024 * 1024;
 const MAX_CACHE_FILES = 25;
 
-export interface CapturedPdf extends Source {
+export interface CaptureRecord extends Source {
   viewerUrl?: string;
   embedded?: boolean;
   fingerprint: string;
   name: string;
   createdAt: number;
-  file?: Blob;
+  fileSize?: number;
   error?: LocalizedMessage | string;
 }
+
+export type CapturedPdf = Omit<CaptureRecord, 'fileSize'> & { file?: Blob };
 
 export function captureKey(source: Source): string | number {
   return source.documentId ?? source.tabId;
 }
 
 function matchesCapturedFile(
-  pdf: CapturedPdf | undefined,
+  pdf: CaptureRecord | undefined,
   source: SourceInfo,
-): pdf is CapturedPdf & { file: Blob } {
+): pdf is CaptureRecord {
   // A standalone tab can share the original viewer's document ID.
-  return Boolean(
-    pdf?.file &&
+  return (
+    pdf?.fileSize !== undefined &&
     captureKey(pdf) === captureKey(source) &&
     pdf.url === source.url &&
-    pdf.fingerprint === source.fingerprint,
+    pdf.fingerprint === source.fingerprint
   );
 }
 
 export async function getCapturedFile(
   source: SourceInfo,
 ): Promise<{ file: Blob; name: string } | undefined> {
-  const pdf = await readCapture(captureKey(source));
-  if (matchesCapturedFile(pdf, source))
-    return { file: pdf.file, name: pdf.name };
-  return undefined;
+  const capture = await readCapture(source);
+  return capture && { file: capture.file, name: capture.record.name };
 }
 
 export async function prepareEmbeddedPdfTab(
@@ -52,13 +52,14 @@ export async function prepareEmbeddedPdfTab(
   const id = source.documentId;
   if (!id || !source.embedded) throw new UserError(message('tabPdfChanged'));
   return navigator.locks.request(`paperless-pdf-${id}`, async () => {
-    const pdf = await readCapture(id);
-    if (!matchesCapturedFile(pdf, source) || !pdf.embedded)
+    const capture = await readCapture(source);
+    if (!capture?.record.embedded)
       throw new UserError(message('tabPdfChanged'));
+    const { record: pdf, file } = capture;
     const url = localPdfUrl(id, pdf.name);
     if (pdf.viewerUrl === url) return url;
     try {
-      await writeLocalPdf(id, pdf.name, pdf.file);
+      await writeLocalPdf(id, pdf.name, file);
       const db = await openDatabase();
       await new Promise<void>((resolve, reject) => {
         const tx = db.transaction('sources', 'readwrite');
@@ -66,7 +67,7 @@ export async function prepareEmbeddedPdfTab(
         const read = store.get(id);
         let linked = false;
         read.onsuccess = () => {
-          const current = read.result as CapturedPdf | undefined;
+          const current = read.result as CaptureRecord | undefined;
           if (matchesCapturedFile(current, source) && current.embedded) {
             store.put({ ...current, viewerUrl: url }, id);
             linked = true;
@@ -85,14 +86,26 @@ export async function prepareEmbeddedPdfTab(
 }
 
 async function readCapture(
-  key: string | number,
-): Promise<CapturedPdf | undefined> {
+  source: SourceInfo,
+): Promise<{ record: CaptureRecord; file: Blob } | undefined> {
   const db = await openDatabase();
+  const key = captureKey(source);
   return new Promise((resolve, reject) => {
-    const request = db.transaction('sources').objectStore('sources').get(key);
-    request.onsuccess = () =>
-      resolve(request.result as CapturedPdf | undefined);
-    request.onerror = () => reject(request.error);
+    const tx = db.transaction(['sources', 'sourceFiles']);
+    const request = tx.objectStore('sources').get(key);
+    request.onsuccess = () => {
+      const record = request.result as CaptureRecord | undefined;
+      if (!matchesCapturedFile(record, source)) {
+        resolve(undefined);
+        return;
+      }
+      const body = tx.objectStore('sourceFiles').get(key);
+      body.onsuccess = () => {
+        const file = body.result as Blob | undefined;
+        resolve(file && { record, file });
+      };
+    };
+    tx.onabort = () => reject(tx.error);
   });
 }
 
@@ -114,48 +127,76 @@ async function writeCapture(
   loadingFingerprint?: string,
 ): Promise<boolean> {
   const db = await openDatabase();
+  const { file, ...metadata } = pdf;
+  const record = file ? { ...metadata, fileSize: file.size } : metadata;
+  const key = captureKey(pdf);
   return new Promise<boolean>((resolve, reject) => {
     let written = false;
-    const tx = db.transaction('sources', 'readwrite');
+    const tx = db.transaction(['sources', 'sourceFiles'], 'readwrite');
     const store = tx.objectStore('sources');
-    // The first write from a new viewer supersedes its version 2 tab entry.
-    if (pdf.documentId && loadingFingerprint === undefined)
-      store.delete(pdf.tabId);
-    const request = store.getAll();
-    request.onsuccess = () => {
-      const records = request.result as CapturedPdf[];
-      const key = captureKey(pdf);
-      if (loadingFingerprint !== undefined) {
-        const current = records.find((item) => captureKey(item) === key);
-        // Navigation or a newer capture may have invalidated the loading record.
-        if (
-          current?.fingerprint !== loadingFingerprint ||
-          current.file ||
-          current.error
-        )
-          return;
-      }
-      const previous = records
-        .filter(
-          (item): item is CapturedPdf & { file: Blob } =>
-            captureKey(item) !== key && item.file !== undefined,
-        )
-        .sort((a, b) => a.createdAt - b.createdAt);
-      let bytes = previous.reduce(
-        (sum, item) => sum + item.file.size,
-        pdf.file?.size ?? 0,
-      );
-      let files = previous.length + (pdf.file ? 1 : 0);
-      for (const item of previous) {
-        if (bytes <= MAX_CACHE_BYTES && files <= MAX_CACHE_FILES) break;
-        bytes -= item.file.size;
-        files--;
-        const { file: _file, ...metadata } = item;
-        store.put({ ...metadata, error: unavailable }, captureKey(item));
-      }
-      store.put(pdf, key);
+    const files = tx.objectStore('sourceFiles');
+    const write = () => {
+      store.put(record, key);
       written = true;
     };
+    const storeCapture = () => {
+      if (!file) {
+        if (loadingFingerprint === undefined) files.delete(key);
+        write();
+        return;
+      }
+      // Only ready captures have a size. Loading and error records never
+      // need to be read when making room for a new body.
+      const ready = store.index('fileSize').getAll();
+      ready.onsuccess = () => {
+        const previous = (
+          ready.result as (CaptureRecord & { fileSize: number })[]
+        ).filter((item) => captureKey(item) !== key);
+        let bytes = previous.reduce(
+          (sum, item) => sum + item.fileSize,
+          file.size,
+        );
+        let count = previous.length + 1;
+        if (bytes > MAX_CACHE_BYTES || count > MAX_CACHE_FILES) {
+          previous.sort(
+            (a, b) =>
+              a.createdAt - b.createdAt ||
+              indexedDB.cmp(captureKey(a), captureKey(b)),
+          );
+          for (const item of previous) {
+            if (bytes <= MAX_CACHE_BYTES && count <= MAX_CACHE_FILES) break;
+            bytes -= item.fileSize;
+            count--;
+            const { fileSize: _size, ...metadata } = item;
+            const evicted = captureKey(item);
+            store.put({ ...metadata, error: unavailable }, evicted);
+            files.delete(evicted);
+          }
+        }
+        files.put(file, key);
+        write();
+      };
+    };
+    if (loadingFingerprint === undefined) {
+      // The first write from a new viewer supersedes its version 2 tab entry.
+      if (pdf.documentId) {
+        store.delete(pdf.tabId);
+        files.delete(pdf.tabId);
+      }
+      storeCapture();
+    } else {
+      const existing = store.get(key);
+      existing.onsuccess = () => {
+        const current = existing.result as CaptureRecord | undefined;
+        // Navigation or a newer capture may have invalidated the loading record.
+        if (
+          current?.fingerprint === loadingFingerprint &&
+          current.fileSize === undefined &&
+          !current.error
+        )
+          storeCapture();
+      };
+    }
     tx.oncomplete = () => resolve(written);
     tx.onabort = () => reject(tx.error);
   });
@@ -173,12 +214,12 @@ export async function capturedSources(tabId?: number): Promise<SourceInfo[]> {
       tabId === undefined ? store.getAll() : store.index('tabId').getAll(tabId);
     request.onsuccess = () =>
       resolve(
-        (request.result as CapturedPdf[]).map(
+        (request.result as CaptureRecord[]).map(
           ({
             tabId,
             url,
             fingerprint,
-            file,
+            fileSize,
             error,
             embedded,
             documentId,
@@ -190,7 +231,12 @@ export async function capturedSources(tabId?: number): Promise<SourceInfo[]> {
             ...(documentId ? { documentId } : {}),
             ...(viewerUrl ? { viewerUrl } : {}),
             ...(embedded ? { embedded } : {}),
-            availability: file ? 'ready' : error ? 'unavailable' : 'loading',
+            availability:
+              fileSize !== undefined
+                ? 'ready'
+                : error
+                  ? 'unavailable'
+                  : 'loading',
             ...(error ? { error } : {}),
           }),
         ),
@@ -212,9 +258,14 @@ export async function deleteCaptures(sources: SourceInfo[]): Promise<void> {
   );
   const db = await openDatabase();
   await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction('sources', 'readwrite');
+    const tx = db.transaction(['sources', 'sourceFiles'], 'readwrite');
     const store = tx.objectStore('sources');
-    for (const source of sources) store.delete(captureKey(source));
+    const files = tx.objectStore('sourceFiles');
+    for (const source of sources) {
+      const key = captureKey(source);
+      store.delete(key);
+      files.delete(key);
+    }
     tx.oncomplete = () => resolve();
     tx.onabort = () => reject(tx.error);
   });

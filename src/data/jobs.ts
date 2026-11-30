@@ -10,7 +10,7 @@ import {
 } from '../shared/model.js';
 import { pdfName, validatePdf } from '../shared/pdf.js';
 import { openDatabase as open } from './database.js';
-import { captureKey, type CapturedPdf } from './sources.js';
+import { captureKey, type CaptureRecord } from './sources.js';
 import {
   canDismissJob,
   canRetryImport,
@@ -171,7 +171,10 @@ async function stage(
 ): Promise<void> {
   const db = await open();
   await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(['jobs', 'files', 'sources'], 'readwrite');
+    const tx = db.transaction(
+      ['jobs', 'files', 'sources', 'sourceFiles'],
+      'readwrite',
+    );
     const store = tx.objectStore('jobs');
     const current = store.getAll();
     let busy = false;
@@ -216,9 +219,10 @@ async function stage(
         store.put(job);
         if (isFile) tx.objectStore('files').put(item, job.id);
         else if (!kept) {
-          const captured = tx.objectStore('sources').get(captureKey(item));
+          const key = captureKey(item);
+          const captured = tx.objectStore('sources').get(key);
           captured.onsuccess = () => {
-            const pdf = captured.result as CapturedPdf | undefined;
+            const pdf = captured.result as CaptureRecord | undefined;
             if (
               item.fingerprint &&
               (!pdf ||
@@ -233,12 +237,22 @@ async function stage(
             if (!pdf || pdf.url !== item.url) return;
             job.name = pdf.name;
             job.source = { ...item, fingerprint: pdf.fingerprint };
-            if (pdf.file) tx.objectStore('files').put(pdf.file, job.id);
-            else {
+            if (pdf.fileSize === undefined) {
               job.status = 'failed';
               job.message = pdf.error ?? message('tabPdfLoading');
+              store.put(job);
+              return;
             }
-            store.put(job);
+            const body = tx.objectStore('sourceFiles').get(key);
+            body.onsuccess = () => {
+              const file = body.result as Blob | undefined;
+              if (file) tx.objectStore('files').put(file, job.id);
+              else {
+                job.status = 'failed';
+                job.message = message('cacheUnavailable');
+              }
+              store.put(job);
+            };
           };
         }
       });
