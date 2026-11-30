@@ -17,6 +17,15 @@ export function hasImportWork(job: Job): boolean {
   return !result || result.status === 'pending' || result.retryable === true;
 }
 
+export function hasBadgeFailure(job: Job): boolean {
+  return (
+    !job.dismissed &&
+    (job.status === 'failed' ||
+      job.status === 'uncertain' ||
+      job.importTask?.result?.status === 'failure')
+  );
+}
+
 export function importDeadline(job: Job): number {
   return (
     (job.importTask?.startedAt ?? job.completedAt ?? job.createdAt) +

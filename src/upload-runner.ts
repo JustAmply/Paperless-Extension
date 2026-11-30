@@ -7,6 +7,7 @@ import {
   type ImportResult,
 } from './shared/model.js';
 import {
+  hasBadgeFailure,
   hasImportWork,
   importDeadline,
   nextImportCheck,
@@ -47,14 +48,11 @@ export function createUploadRunner(effects: {
     await effects.changed().catch(() => undefined);
   }
 
-  async function update(job: Job): Promise<void> {
-    await putJob(job);
-    await notify();
-  }
-
   async function recover(): Promise<void> {
-    for (const job of await getJobs()) {
-      if (job.status !== 'uploading' && job.status !== 'downloading') continue;
+    const interrupted = (await getJobs()).filter(
+      (job) => job.status === 'uploading' || job.status === 'downloading',
+    );
+    for (const job of interrupted) {
       const uploading = job.status === 'uploading';
       await finishJob({
         ...job,
@@ -64,7 +62,7 @@ export function createUploadRunner(effects: {
           : message('downloadInterrupted'),
       });
     }
-    await notify();
+    if (interrupted.length) await notify();
   }
 
   async function transfer(job: Job): Promise<Job> {
@@ -74,7 +72,7 @@ export function createUploadRunner(effects: {
       throw new UserError(message('destinationChanged'));
     let file = await getFile(job.id);
     if (!file && job.source) {
-      await update({
+      await putJob({
         ...job,
         status: 'downloading',
         message: message('fetchingOpenPdf'),
@@ -92,7 +90,7 @@ export function createUploadRunner(effects: {
     }
     if (!file) throw new UserError(message('fileUnavailable'));
     await validatePdf(file);
-    await update({
+    await putJob({
       ...job,
       status: 'uploading',
       message: message('sendingToPaperless'),
@@ -117,7 +115,7 @@ export function createUploadRunner(effects: {
     };
   }
 
-  async function processJob(job: Job): Promise<void> {
+  async function processJob(job: Job): Promise<Job> {
     let result: Job;
     try {
       result = await transfer(job);
@@ -130,7 +128,7 @@ export function createUploadRunner(effects: {
       // Retry only the atomic state write, never the upload POST.
       await finishJob(result);
     }
-    await notify();
+    return result;
   }
 
   let running: Promise<void> | undefined;
@@ -138,32 +136,29 @@ export function createUploadRunner(effects: {
   let requested = false;
 
   async function processImport(job: Job): Promise<void> {
-    if (!job.importTask) return;
+    const task = job.importTask;
+    if (!task) return;
+    let result: ImportResult;
     // A long upload queue can use the time window before the first lookup.
     // Still check once; completed imports should not be reported as unknown.
-    if (
-      job.importTask.checkedAt !== undefined &&
-      Date.now() >= importDeadline(job)
-    ) {
-      await updateImportResult(job, {
+    if (task.checkedAt !== undefined && Date.now() >= importDeadline(job)) {
+      result = {
         status: 'unavailable',
         message: message('importTakingLonger'),
-      });
+      };
     } else {
       const settings = await getSettings();
-      if (!settings || settings.url !== job.importTask.serverUrl) {
-        await updateImportResult(job, {
-          status: 'unavailable',
-          message: message('uploadOtherServer'),
-        });
-      } else {
-        await updateImportResult(
-          job,
-          await checkImport(settings, job.importTask.taskId),
-        );
-      }
+      result =
+        settings?.url === task.serverUrl
+          ? await checkImport(settings, task.taskId)
+          : { status: 'unavailable', message: message('uploadOtherServer') };
     }
-    await notify();
+    await updateImportResult(job, result);
+    if (
+      !job.dismissed &&
+      (task.result?.status === 'failure') !== (result.status === 'failure')
+    )
+      await notify();
   }
 
   async function drain(): Promise<void> {
@@ -171,9 +166,16 @@ export function createUploadRunner(effects: {
     while (true) {
       requested = false;
       const jobs = await getJobs();
-      const next = jobs.find((job) => job.status === 'queued');
-      if (next) {
-        await processJob(next);
+      const queued = jobs.filter((job) => job.status === 'queued');
+      if (queued.length) {
+        // Staging and dismissal cannot replace jobs while this batch is active.
+        let failed = jobs.some(hasBadgeFailure);
+        for (const [index, job] of queued.entries()) {
+          const result = await processJob(job);
+          const firstFailure = !failed && hasBadgeFailure(result);
+          failed ||= firstFailure;
+          if (firstFailure || index === queued.length - 1) await notify();
+        }
         continue;
       }
       const imports = jobs
@@ -182,9 +184,14 @@ export function createUploadRunner(effects: {
       const pending = imports[0];
       if (requested) continue;
       if (!pending) return;
-      const delay = nextImportCheck(pending) - Date.now();
-      if (delay <= 0) await processImport(pending);
-      else
+      const now = Date.now();
+      const delay = nextImportCheck(pending) - now;
+      if (delay <= 0) {
+        for (const job of imports) {
+          if (requested || nextImportCheck(job) > now) break;
+          await processImport(job);
+        }
+      } else
         await new Promise<void>((resolve) => {
           const timer = setTimeout(() => {
             wake = undefined;

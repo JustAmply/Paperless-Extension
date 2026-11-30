@@ -11,6 +11,8 @@ function fixture({ outcome = 'accepted', failNotification = false } = {}) {
   const files = new Set();
   const uploads = [];
   let importRequests = 0;
+  let queueReads = 0;
+  let badgeUpdates = 0;
   let serverUrl = destination;
   let failedWrites = 0;
   let holdRead;
@@ -28,6 +30,7 @@ function fixture({ outcome = 'accepted', failNotification = false } = {}) {
   queue('first');
   const runner = createUploadRunner({
     getJobs: async () => {
+      queueReads++;
       const snapshot = [...jobs.values()].map((job) => structuredClone(job));
       if (holdRead && snapshot.length === 0) {
         const { wait, entered } = holdRead;
@@ -60,6 +63,7 @@ function fixture({ outcome = 'accepted', failNotification = false } = {}) {
     },
     downloadPdf: async () => {},
     changed: async () => {
+      badgeUpdates++;
       if (
         failNotification &&
         [...jobs.values()].some((job) => job.status === outcome)
@@ -90,6 +94,8 @@ function fixture({ outcome = 'accepted', failNotification = false } = {}) {
       failedWrites = count;
     },
     importRequests: () => importRequests,
+    queueReads: () => queueReads,
+    badgeUpdates: () => badgeUpdates,
     holdEmptyRead() {
       const { promise: wait, resolve: release } = Promise.withResolvers();
       const { promise: reached, resolve: entered } = Promise.withResolvers();
@@ -112,6 +118,24 @@ for (const outcome of ['accepted', 'uncertain']) {
       f.uploads.map((upload) => upload.name),
       ['first.pdf', 'second.pdf'],
     );
+    assert.equal(f.files.size, 0);
+  });
+
+  test(`a batch of ${outcome} uploads keeps full queue reads and badge updates bounded`, async () => {
+    const names = [
+      'first',
+      ...Array.from({ length: 299 }, (_, i) => `job-${i}`),
+    ];
+    const f = fixture({ outcome });
+    for (const name of names.slice(1)) f.queue(name);
+    await f.run();
+    assert.deepEqual(
+      f.uploads.map((upload) => upload.name),
+      names.map((name) => `${name}.pdf`),
+    );
+    assert.equal(f.importRequests(), outcome === 'accepted' ? names.length : 0);
+    assert.ok(f.queueReads() <= 4, `${f.queueReads()} reads`);
+    assert.ok(f.badgeUpdates() <= 2, `${f.badgeUpdates()} badge updates`);
     assert.equal(f.files.size, 0);
   });
 }

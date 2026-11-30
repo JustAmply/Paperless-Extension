@@ -25,7 +25,7 @@ import {
 } from './shared/model.js';
 import { hostPermission, validateSettings } from './shared/settings.js';
 import { verifyConnection } from './services/paperless.js';
-import { hasImportWork } from './shared/job-state.js';
+import { hasBadgeFailure, hasImportWork } from './shared/job-state.js';
 import { readableSource } from './shared/pdf.js';
 
 const initialized = chrome.storage.local.setAccessLevel({
@@ -128,12 +128,7 @@ async function offscreen(start: boolean): Promise<void> {
 async function badge(): Promise<void> {
   const jobs = await getJobs();
   const busy = jobs.some(isActive);
-  const failed = jobs.some(
-    (job) =>
-      !job.dismissed &&
-      (['failed', 'uncertain'].includes(job.status) ||
-        job.importTask?.result?.status === 'failure'),
-  );
+  const failed = jobs.some(hasBadgeFailure);
   await chrome.action.setBadgeText({
     text: busy ? '…' : failed ? '×' : '',
   });
