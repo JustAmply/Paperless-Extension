@@ -287,15 +287,6 @@ test('a source prepared for the old destination is never uploaded after settings
   assert.deepEqual(f.jobs.get('first').message, { key: 'destinationChanged' });
 });
 
-test('the runner automatically confirms an accepted upload', async () => {
-  const f = fixture();
-  await f.run();
-  assert.equal(f.uploads.length, 1);
-  assert.equal(f.importRequests(), 1);
-  assert.equal(f.jobs.get('first').importTask.result.status, 'success');
-  assert.equal(f.jobs.get('first').status, 'accepted');
-});
-
 test('import checks fill a bounded number of slots without blocking the uploads', async () => {
   const { promise: wait, resolve: release } = Promise.withResolvers();
   const f = fixture({ beforeImport: () => wait });

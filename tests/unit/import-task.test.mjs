@@ -121,11 +121,9 @@ test('network, HTTP, and invalid JSON errors leave upload acceptance untouched',
     fetch.mock.mockImplementation(
       async () => new Response('private detail', { status }),
     );
-    assert.equal((await checkImport(settings, taskId)).status, 'unavailable');
-    assert.equal(
-      (await checkImport(settings, taskId)).retryable === true,
-      status === 429 || status >= 500,
-    );
+    const result = await checkImport(settings, taskId);
+    assert.equal(result.status, 'unavailable');
+    assert.equal(result.retryable === true, status === 429 || status >= 500);
   }
   fetch.mock.mockImplementation(
     async () => new Response('<html>Sign in</html>'),

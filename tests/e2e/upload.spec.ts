@@ -113,6 +113,11 @@ test.beforeAll(async () => {
         taskRequests++;
         expect(request.headers.authorization).toBe(`Token ${token}`);
         expect(request.headers.cookie).toBeUndefined();
+        const result = {
+          task_id: taskId,
+          status: taskStatus,
+          related_document: relatedDocument,
+        };
         if (slowTask)
           await new Promise<void>((resolve) => {
             releaseTask = resolve;
@@ -120,15 +125,7 @@ test.beforeAll(async () => {
         response.writeHead(taskHttpStatus, {
           'content-type': 'application/json',
         });
-        response.end(
-          JSON.stringify([
-            {
-              task_id: taskId,
-              status: taskStatus,
-              related_document: relatedDocument,
-            },
-          ]),
-        );
+        response.end(JSON.stringify([result]));
         return;
       }
       if (
@@ -631,10 +628,12 @@ test('opening the popup and saving settings require an explicit current PDF uplo
 
   status = 401;
   await send.click();
-  await expect(popup.locator('#job-list [data-status="failed"]')).toBeVisible();
+  const failed = popup.locator('#job-list [data-status="failed"]');
+  await expect(failed).toContainText('API-Token ist ungültig');
   await expect(send).toBeEnabled();
   await popup.reload();
   await expect(send).toBeEnabled();
+  await expect(failed).toBeVisible();
   expect(sourceRequests).toBe(1);
   expect(uploads).toHaveLength(1);
 
@@ -651,25 +650,6 @@ test('opening the popup and saving settings require an explicit current PDF uplo
   await expect(send).toBeDisabled();
   expect(sourceRequests).toBe(2);
   expect(uploads).toHaveLength(2);
-});
-
-test('the current PDF action remains disabled after an uncertain upload', async () => {
-  await useCurrentPdf();
-  await connect();
-  status = 502;
-  const send = popup.locator('#send-current');
-  await send.click();
-  await expect(
-    popup.locator('#job-list [data-status="uncertain"]'),
-  ).toBeVisible();
-  await expect(send).toBeDisabled();
-  await popup.reload();
-  await expect(
-    popup.locator('#job-list [data-status="uncertain"]'),
-  ).toBeVisible();
-  await expect(send).toBeDisabled();
-  expect(sourceRequests).toBe(1);
-  expect(uploads).toHaveLength(1);
 });
 
 test('a source 404 can be dismissed permanently without retrying or uploading', async () => {
@@ -717,14 +697,22 @@ test('non-PDF responses remain visible and do not lock the current action', asyn
   expect(uploads).toHaveLength(1);
 });
 
-test('dismissing validation errors retains uncertain outcomes and duplicate protection', async () => {
+test('an uncertain current PDF stays locked after reopening and dismissing another error', async () => {
   await useCurrentPdf();
   await connect();
   status = 502;
   await popup.locator('#send-current').click();
   await expect(
     popup.locator('#job-list [data-status="uncertain"]'),
+  ).toContainText('Prüfe zuerst den Paperless-Posteingang');
+  const send = popup.locator('#send-current');
+  await expect(send).toBeDisabled();
+  await popup.reload();
+  await expect(
+    popup.locator('#job-list [data-status="uncertain"]'),
   ).toBeVisible();
+  await expect(send).toBeVisible();
+  await expect(send).toBeDisabled();
   await chooseFile('invalid.pdf', Buffer.from('not a PDF'));
   await expect(popup.locator('#upload-status')).toContainText('keine PDF');
   await popup.getByRole('button', { name: 'Meldungen schließen' }).click();
@@ -732,7 +720,8 @@ test('dismissing validation errors retains uncertain outcomes and duplicate prot
   await expect(
     popup.locator('#job-list [data-status="uncertain"]'),
   ).toBeVisible();
-  await expect(popup.locator('#send-current')).toBeDisabled();
+  await expect(send).toBeDisabled();
+  expect(sourceRequests).toBe(1);
   expect(uploads).toHaveLength(1);
 });
 
@@ -778,47 +767,31 @@ test('invalid files stay local and a dropped PDF uploads', async () => {
   expect(uploads[0]?.content).toEqual(pdf);
 });
 
-test('known API rejections explain the error without retrying the upload', async () => {
-  await connect();
-  status = 401;
-  await chooseFile();
-  await expect(popup.locator('#job-list [data-status="failed"]')).toContainText(
-    'API-Token ist ungültig',
-  );
-  await popup.reload();
-  await expect(popup.locator('#job-list [data-status="failed"]')).toBeVisible();
-  expect(uploads).toHaveLength(1);
-});
-
-test('uncertain outcomes survive reopening without a duplicate POST', async () => {
-  await connect();
-  status = 502;
-  await chooseFile();
-  await expect(
-    popup.locator('#job-list [data-status="uncertain"]'),
-  ).toContainText('Prüfe zuerst den Paperless-Posteingang');
-  await popup.close();
-  popup = await openPopup();
-  await expect(
-    popup.locator('#job-list [data-status="uncertain"]'),
-  ).toBeVisible();
-  expect(uploads).toHaveLength(1);
-});
-
-test('an offscreen upload completes after its popup closes', async () => {
+test('an upload and its early import follow-up finish after the popup closes', async () => {
   await connect();
   slow = true;
+  slowTask = true;
+  taskStatus = 'PENDING';
   await chooseFile('Slow.pdf');
   await expect.poll(() => uploads.length).toBe(1);
   await expect(
     popup.locator('#job-list [data-status="uploading"]'),
   ).toBeVisible();
   await popup.close();
+  expect(taskRequests).toBe(0);
   release?.();
+  await expect.poll(() => taskRequests).toBe(1);
+  slowTask = false;
+  taskStatus = 'SUCCESS';
+  releaseTask?.();
+  await expect.poll(() => taskRequests, { timeout: 3_000 }).toBe(2);
   popup = await openPopup();
   await expect(
-    popup.locator('#job-list [data-status="accepted"]'),
-  ).toContainText('Slow.pdf');
+    popup
+      .locator('#job-list li')
+      .filter({ hasText: 'Slow.pdf' })
+      .locator('[data-import-status="success"]'),
+  ).toBeVisible();
   expect(uploads).toHaveLength(1);
 });
 
@@ -1111,32 +1084,6 @@ test('retrying an unavailable import status only sends another GET', async () =>
   await retry.click();
   await expect(popup.locator('[data-import-status="success"]')).toBeVisible();
   await expect(retry).toHaveCount(0);
-  expect(taskRequests).toBe(2);
-  expect(uploads).toHaveLength(1);
-});
-
-test('automatic import checks continue after closing the popup', async () => {
-  await connect();
-  taskStatus = 'PENDING';
-  await chooseFile();
-  await expect(popup.locator('[data-import-status="pending"]')).toBeVisible();
-  await popup.close();
-  taskStatus = 'SUCCESS';
-  await expect.poll(() => taskRequests).toBe(2);
-  popup = await openPopup();
-  await expect(popup.locator('[data-import-status="success"]')).toBeVisible();
-  expect(uploads).toHaveLength(1);
-});
-
-test('a short pending import is confirmed on the early follow-up', async () => {
-  await connect();
-  taskStatus = 'PENDING';
-  await chooseFile();
-  await expect.poll(() => taskRequests).toBe(1);
-  taskStatus = 'SUCCESS';
-  await expect(popup.locator('[data-import-status="success"]')).toBeVisible({
-    timeout: 3_000,
-  });
   expect(taskRequests).toBe(2);
   expect(uploads).toHaveLength(1);
 });
