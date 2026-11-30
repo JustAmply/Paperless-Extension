@@ -32,6 +32,7 @@ let sourceRequests = 0;
 let sourceStatus = 200;
 let sourceBody = pdf;
 let taskRequests = 0;
+let otherServerTaskRequests = 0;
 let taskStatus = 'SUCCESS';
 let taskHttpStatus = 200;
 let relatedDocument: string | null = '42';
@@ -75,6 +76,19 @@ async function chooseFile(
   ).setFiles({ name, mimeType: 'application/pdf', buffer: content });
 }
 
+async function expectRunnerFinished(): Promise<void> {
+  await expect
+    .poll(() =>
+      popup.evaluate(async () => {
+        const workers = await chrome.runtime.getContexts({
+          contextTypes: [chrome.runtime.ContextType.OFFSCREEN_DOCUMENT],
+        });
+        return workers.length;
+      }),
+    )
+    .toBe(0);
+}
+
 async function screenshot(name: string): Promise<void> {
   await popup.mouse.move(0, 0);
   await popup.locator('body').screenshot({
@@ -115,6 +129,14 @@ test.beforeAll(async () => {
             },
           ]),
         );
+        return;
+      }
+      if (
+        request.method === 'GET' &&
+        request.url?.startsWith('/other-server/api/tasks/')
+      ) {
+        otherServerTaskRequests++;
+        response.writeHead(404).end();
         return;
       }
       if (request.method === 'GET' && request.url === '/current.pdf') {
@@ -266,6 +288,7 @@ test.beforeEach(async () => {
   sourceStatus = 200;
   sourceBody = pdf;
   taskRequests = 0;
+  otherServerTaskRequests = 0;
   taskStatus = 'SUCCESS';
   taskHttpStatus = 200;
   relatedDocument = '42';
@@ -377,25 +400,23 @@ test('setup and file chooser upload work when the public API root redirects to S
 
 test('an idle popup reacts to committed job changes without polling background state', async () => {
   await connect();
+  await popup.clock.install();
   await popup.reload();
   await expect(popup.locator('#upload-panel')).toBeVisible();
-  const idleReads = await popup.evaluate(async () => {
+  await popup.evaluate(() => {
     let reads = 0;
+    document.body.dataset.stateReads = '0';
     const send = chrome.runtime.sendMessage;
     chrome.runtime.sendMessage = new Proxy(send, {
       apply(target, receiver, args) {
-        if (args[0]?.type === 'state') reads++;
+        if (args[0]?.type === 'state')
+          document.body.dataset.stateReads = String(++reads);
         return Reflect.apply(target, receiver, args);
       },
     });
-    try {
-      await new Promise((resolve) => setTimeout(resolve, 1_100));
-      return reads;
-    } finally {
-      chrome.runtime.sendMessage = send;
-    }
   });
-  expect(idleReads).toBe(0);
+  await popup.clock.runFor(1_100);
+  await expect(popup.locator('body')).toHaveAttribute('data-state-reads', '0');
 
   const writer = await context.newPage();
   await writer.goto(new URL('popup.css', popupUrl).href);
@@ -1056,6 +1077,7 @@ for (const duplicate of [false, true]) {
 }
 
 test('unavailable task permissions stay visible and can be dismissed without another POST', async () => {
+  await popup.clock.install();
   await useCurrentPdf();
   await connect();
   taskHttpStatus = 403;
@@ -1064,10 +1086,11 @@ test('unavailable task permissions stay visible and can be dismissed without ano
     popup.locator('[data-import-status="unavailable"]'),
   ).toContainText('Aufgaben-Berechtigung');
   await popup.mouse.move(0, 0);
-  await popup.waitForTimeout(8_500);
+  await popup.clock.fastForward(8_500);
   await expect(
     popup.locator('[data-import-status="unavailable"]'),
   ).toBeVisible();
+  await expectRunnerFinished();
   expect(taskRequests).toBe(1);
   await popup.locator('#dismiss-results').click();
   await expect(popup.locator('#job-list li')).toHaveCount(0);
@@ -1134,8 +1157,9 @@ test('automatic import checks never query an old task on a new server', async ()
   await expect(popup.locator('.job-message')).toContainText(
     'anderen Paperless-Server',
   );
-  await popup.waitForTimeout(5_500);
+  await expectRunnerFinished();
   expect(taskRequests).toBe(1);
+  expect(otherServerTaskRequests).toBe(0);
   expect(uploads).toHaveLength(1);
 });
 
