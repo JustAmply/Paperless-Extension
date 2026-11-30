@@ -3,7 +3,7 @@ import path from 'node:path';
 
 test.use({ channel: 'chromium' });
 
-for (const version of [2, 3]) {
+for (const version of [2, 3, 4]) {
   test(`migrates version ${version} captures and stages the original bytes`, async ({
     page,
   }) => {
@@ -25,7 +25,7 @@ for (const version of [2, 3]) {
         tabId: 7,
         url: 'https://fixture.invalid/original.pdf',
         fingerprint: 'original',
-        ...(version === 3 ? { documentId: 'original-document' } : {}),
+        ...(version >= 3 ? { documentId: 'original-document' } : {}),
       };
       const key = source.documentId ?? source.tabId;
       const original = '%PDF-1.7\nOriginal bytes';
@@ -39,14 +39,33 @@ for (const version of [2, 3]) {
             'sources',
             version === 2 ? { keyPath: 'tabId' } : undefined,
           );
-          if (version === 3) sources.createIndex('tabId', 'tabId');
+          if (version >= 3) sources.createIndex('tabId', 'tabId');
           const record = {
             ...source,
             name: 'Original.pdf',
-            file: new Blob([original]),
             createdAt: 1,
           };
-          sources.put(record, version === 2 ? undefined : key);
+          const file = new Blob([original]);
+          if (version === 4) {
+            sources.createIndex('fileSize', 'fileSize');
+            db.createObjectStore('sourceFiles').put(file, key);
+            sources.put({ ...record, fileSize: file.size }, key);
+          } else {
+            sources.put({ ...record, file }, version === 2 ? undefined : key);
+          }
+          if (version >= 3) {
+            sources.put({ ...record, tabId: 8, documentId: 'other' }, 'other');
+            sources.put(
+              {
+                ...record,
+                tabId: 9,
+                documentId: 'shared',
+                viewerUrl:
+                  'filesystem:chrome-extension://fixture/persistent/shared.pdf',
+              },
+              'shared',
+            );
+          }
         };
         request.onsuccess = () => {
           request.result.close();
@@ -63,6 +82,10 @@ for (const version of [2, 3]) {
       )) as typeof import('../../src/data/jobs.js');
       const [capture] = await capturedSources(source.tabId);
       if (!capture) throw new Error('Missing migrated capture');
+      const scoped = await capturedSources(source.tabId, {
+        includeShared: true,
+      });
+      const shared = await capturedSources(9, { includeShared: true });
       const saved = await getCapturedFile(capture);
       const stale = await getCapturedFile({ ...capture, fingerprint: 'stale' });
       await enqueue(capture, 'https://paperless.invalid/');
@@ -77,6 +100,8 @@ for (const version of [2, 3]) {
         name: job.name,
         status: job.status,
         cleared: (await capturedSources(source.tabId)).length,
+        scoped: scoped.map(({ tabId }) => tabId),
+        shared: shared.map(({ tabId }) => tabId),
       };
     }, version);
     expect(result).toEqual({
@@ -85,7 +110,7 @@ for (const version of [2, 3]) {
         url: 'https://fixture.invalid/original.pdf',
         fingerprint: 'original',
         availability: 'ready',
-        ...(version === 3 ? { documentId: 'original-document' } : {}),
+        ...(version >= 3 ? { documentId: 'original-document' } : {}),
       },
       saved: '%PDF-1.7\nOriginal bytes',
       stale: false,
@@ -93,6 +118,8 @@ for (const version of [2, 3]) {
       name: 'Original.pdf',
       status: 'queued',
       cleared: 0,
+      scoped: version >= 3 ? [7, 9] : [7],
+      shared: version >= 3 ? [9] : [],
     });
   });
 }

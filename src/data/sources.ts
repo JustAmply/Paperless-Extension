@@ -210,15 +210,30 @@ export async function clearCapturedPdf(tabId?: number): Promise<void> {
   await deleteCaptures(await capturedSources(tabId));
 }
 
-export async function capturedSources(tabId?: number): Promise<SourceInfo[]> {
+export async function capturedSources(
+  tabId?: number,
+  { includeShared = false } = {},
+): Promise<SourceInfo[]> {
   const db = await openDatabase();
   return new Promise((resolve, reject) => {
-    const store = db.transaction('sources').objectStore('sources');
-    const request =
+    const tx = db.transaction('sources');
+    const store = tx.objectStore('sources');
+    const scoped =
       tabId === undefined ? store.getAll() : store.index('tabId').getAll(tabId);
-    request.onsuccess = () =>
+    const shared =
+      tabId !== undefined && includeShared
+        ? store.index('viewerUrl').getAll()
+        : undefined;
+    tx.oncomplete = () => {
+      let records = scoped.result as CaptureRecord[];
+      if (shared)
+        records = records.concat(
+          (shared.result as CaptureRecord[]).filter(
+            (item) => item.tabId !== tabId && item.viewerUrl,
+          ),
+        );
       resolve(
-        (request.result as CaptureRecord[]).map(
+        records.map(
           ({
             tabId,
             url,
@@ -245,7 +260,8 @@ export async function capturedSources(tabId?: number): Promise<SourceInfo[]> {
           }),
         ),
       );
-    request.onerror = () => reject(request.error);
+    };
+    tx.onabort = () => reject(tx.error);
   });
 }
 

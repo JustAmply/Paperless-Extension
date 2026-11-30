@@ -61,15 +61,19 @@ export interface ImportResult {
   retryable?: boolean;
 }
 
-export interface State {
-  settings: { url: string; configured: boolean };
-  jobs: Job[];
+export interface CaptureState {
   sources: SourceInfo[];
   hasEmbeddedPdf: boolean;
 }
 
+export interface State extends CaptureState {
+  settings: { url: string; configured: boolean };
+  jobs: Job[];
+}
+
 export type BackgroundRequest =
   | { target: 'background'; type: 'state'; tabId?: number }
+  | { target: 'background'; type: 'capture-state'; tabId: number }
   | { target: 'background'; type: 'capture-context'; url: string }
   | { target: 'background'; type: 'dismiss-results' }
   | { target: 'background'; type: 'retry-import'; jobId: string }
@@ -91,6 +95,7 @@ export interface BackgroundResponse {
   documentId?: string;
   error?: LocalizedMessage | string;
   state?: State;
+  captureState?: CaptureState;
   settings?: Settings;
   message?: LocalizedMessage | string;
   disposition?: string;

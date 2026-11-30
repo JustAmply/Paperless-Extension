@@ -169,6 +169,8 @@ async function handle(
   switch (request.type) {
     case 'state':
       return { ok: true, state: await state(request.tabId) };
+    case 'capture-state':
+      return { ok: true, captureState: await liveCaptureState(request.tabId) };
     case 'capture-context': {
       const tabId = sender.tab?.id;
       if (

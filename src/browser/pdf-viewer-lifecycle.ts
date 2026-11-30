@@ -1,6 +1,6 @@
 import { capturedSources, deleteCaptures } from '../data/sources.js';
 import { notifyChange } from '../data/changes.js';
-import type { SourceInfo } from '../shared/model.js';
+import type { CaptureState, SourceInfo } from '../shared/model.js';
 import { documentSource } from '../shared/pdf.js';
 import { hostPermission } from '../shared/settings.js';
 import { isLocalPdfViewer } from './local-pdf.js';
@@ -140,13 +140,10 @@ async function sweepCaptures(
   current: Viewer[],
   tabId?: number,
   tabClosed = false,
-): Promise<{ sources: SourceInfo[]; hasEmbeddedPdf: boolean }> {
+): Promise<CaptureState> {
   // A native tab can outlive its portal. Its ID is different from the tab ID
   // in IndexedDB, so even a scoped sweep must include shared local viewer files.
-  const captures = (await capturedSources()).filter(
-    (source) =>
-      tabId === undefined || source.tabId === tabId || source.viewerUrl,
-  );
+  const captures = await capturedSources(tabId, { includeShared: true });
   const contexts = captures.length
     ? await chrome.runtime.getContexts({
         documentUrls: [chrome.runtime.getURL('capture.html')],

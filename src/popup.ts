@@ -8,6 +8,7 @@ import {
   isActive,
   sourceKey,
   UserError,
+  type CaptureState,
   type Job,
   type Source,
   type SourceInfo,
@@ -388,11 +389,27 @@ function showUploadError(error: unknown): void {
   ui.dismiss.hidden = false;
 }
 
-type RefreshScope = 'jobs' | 'state';
+type RefreshScope = 'jobs' | 'sources' | 'state';
 let pendingRefresh: RefreshScope | undefined;
 let refreshing: Promise<void> | undefined;
 let refreshTimer: number | undefined;
 let initialized = false;
+
+async function renderCaptureState(
+  captures: CaptureState,
+  state?: State,
+): Promise<void> {
+  currentPdf = await resolveCurrentPdf(captures);
+  render(state ?? { ...currentState, ...captures });
+  // An embedding page can change visibility or remove a frame without a
+  // navigation event. Keep checking only while it has an embedded capture.
+  if (captures.hasEmbeddedPdf) {
+    embeddedProbe ??= window.setInterval(() => scheduleRefresh('sources'), 500);
+  } else {
+    clearInterval(embeddedProbe);
+    embeddedProbe = undefined;
+  }
+}
 
 async function readState(scope: RefreshScope): Promise<void> {
   if (scope === 'jobs') {
@@ -401,27 +418,27 @@ async function readState(scope: RefreshScope): Promise<void> {
     return;
   }
   const tabId = activeSource?.tabId;
+  if (scope === 'sources') {
+    if (tabId !== undefined) {
+      const { captureState } = await request({
+        target: 'background',
+        type: 'capture-state',
+        tabId,
+      });
+      if (captureState) await renderCaptureState(captureState);
+    }
+    return;
+  }
   const result = await request({
     target: 'background',
     type: 'state',
     ...(tabId === undefined ? {} : { tabId }),
   });
-  if (result.state) {
-    currentPdf = await resolveCurrentPdf(result.state);
-    render(result.state);
-    // An embedding page can change visibility or remove a frame without a
-    // navigation event. Keep checking only while it has an embedded capture.
-    if (result.state.hasEmbeddedPdf) {
-      embeddedProbe ??= window.setInterval(() => scheduleRefresh('state'), 500);
-    } else {
-      clearInterval(embeddedProbe);
-      embeddedProbe = undefined;
-    }
-  }
+  if (result.state) await renderCaptureState(result.state, result.state);
 }
 
 function markRefresh(scope: RefreshScope): void {
-  if (scope === 'state' || !pendingRefresh) pendingRefresh = scope;
+  pendingRefresh = pendingRefresh && pendingRefresh !== scope ? 'state' : scope;
 }
 
 function readPending(): Promise<void> {
@@ -697,7 +714,7 @@ ui.fileAccess.addEventListener('click', () => {
 });
 
 async function resolveCurrentPdf(
-  state: State,
+  state: CaptureState,
 ): Promise<Source | SourceInfo | undefined> {
   if (!activeSource) return undefined;
   const capture = state.sources.find(
@@ -744,7 +761,7 @@ async function initialize(): Promise<void> {
 const changes = new BroadcastChannel(DATA_CHANGES_CHANNEL);
 changes.onmessage = ({ data }: MessageEvent<DataChange>) => {
   if (data === 'jobs') scheduleRefresh('jobs');
-  if (data === 'sources' && activeSource) scheduleRefresh('state');
+  if (data === 'sources' && activeSource) scheduleRefresh('sources');
 };
 
 document.addEventListener('visibilitychange', () => {
