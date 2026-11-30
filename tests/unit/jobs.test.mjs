@@ -14,3 +14,39 @@ test('manual selection rejects the total byte limit before reading any PDF', asy
   );
   assert.equal(read.mock.callCount(), 0);
 });
+
+test('parallel header checks report the first invalid file in selection order', async (t) => {
+  const previous = globalThis.chrome;
+  t.after(() => {
+    globalThis.chrome = previous;
+  });
+  globalThis.chrome = {
+    i18n: {
+      getMessage: (key, substitutions) => [key, ...substitutions].join('/'),
+    },
+  };
+  const first = new File(['invalid'], 'First.pdf');
+  const second = new File(['invalid'], 'Second.pdf');
+  const slice = first.slice(0, 1024);
+  const bytes = await slice.arrayBuffer();
+  const { promise: wait, resolve: release } = Promise.withResolvers();
+  t.mock.method(first, 'slice', () => slice);
+  t.mock.method(slice, 'arrayBuffer', async () => {
+    await wait;
+    return bytes;
+  });
+  const laterRead = t.mock.method(second, 'slice');
+  const rejected = assert.rejects(
+    enqueue([first, second], 'https://fixture.invalid/'),
+    {
+      userMessage: 'invalidFileDetail/First.pdf/invalidPdf',
+    },
+  );
+  try {
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(laterRead.mock.callCount(), 1);
+  } finally {
+    release();
+  }
+  await rejected;
+});

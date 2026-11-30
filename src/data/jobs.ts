@@ -24,6 +24,8 @@ import {
   isPreviousUpload,
 } from '../shared/job-state.js';
 
+const PDF_VALIDATION_BATCH_SIZE = 8;
+
 async function transaction<T>(
   mode: IDBTransactionMode,
   run: (store: IDBObjectStore) => IDBRequest<T>,
@@ -193,18 +195,37 @@ export async function enqueue(
       throw new UserError(
         message('batchLimit', String(MAX_BATCH_BYTES / 1024 ** 2)),
       );
-    for (const file of input) {
-      try {
-        await validatePdf(file);
-      } catch (error) {
-        if (!(error instanceof UserError)) throw error;
-        throw new UserError(
-          t('invalidFileDetail', file.name, resolveMessage(error.userMessage)),
-        );
+    for (
+      let offset = 0;
+      offset < input.length;
+      offset += PDF_VALIDATION_BATCH_SIZE
+    ) {
+      const batch = input.slice(offset, offset + PDF_VALIDATION_BATCH_SIZE);
+      if (batch.length === 1) {
+        const file = batch[0]!;
+        try {
+          await validatePdf(file);
+        } catch (error) {
+          invalidSelectedFile(file, error);
+        }
+        continue;
+      }
+      const results = await Promise.allSettled(batch.map(validatePdf));
+      // Report the first invalid input in selection order even on slow disks.
+      for (const [index, result] of results.entries()) {
+        if (result.status === 'rejected')
+          invalidSelectedFile(batch[index]!, result.reason);
       }
     }
   }
   await stage(Array.isArray(input) ? input : [input], serverUrl, false);
+}
+
+function invalidSelectedFile(file: File, error: unknown): never {
+  if (!(error instanceof UserError)) throw error;
+  throw new UserError(
+    t('invalidFileDetail', file.name, resolveMessage(error.userMessage)),
+  );
 }
 
 export async function enqueueWindow(
