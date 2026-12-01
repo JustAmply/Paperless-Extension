@@ -2,8 +2,9 @@ import { browserLocale } from './locale.js';
 import {
   chromium,
   expect,
-  test,
+  test as base,
   type BrowserContext,
+  type CDPSession,
   type Page,
 } from '@playwright/test';
 import { createServer, type Server } from 'node:http';
@@ -18,6 +19,56 @@ const replacementToken = 'replacement-fixture-token';
 const taskId = '12345678-1234-4567-89ab-123456789abc';
 const screenshots = path.resolve('artifacts/screenshots');
 
+const test = base.extend<
+  { uploadExtension: { context: BrowserContext; id: string } },
+  { uploadBrowser: { context: BrowserContext; cdp: CDPSession; home: Page } }
+>({
+  uploadBrowser: [
+    async ({}, use) => {
+      await mkdir(screenshots, { recursive: true });
+      const context = await chromium.launchPersistentContext('', {
+        channel: 'chromium',
+        ...browserLocale('de'),
+        headless: true,
+        viewport: { width: 390, height: 700 },
+        colorScheme: 'light',
+        ignoreDefaultArgs: ['--disable-extensions'],
+        args: [
+          '--lang=de',
+          '--disable-features=ExtensionsMenuAccessControl',
+          '--enable-unsafe-extension-debugging',
+        ],
+      });
+      try {
+        const cdp = await context.browser()!.newBrowserCDPSession();
+        const home = context.pages()[0] ?? (await context.newPage());
+        await use({ context, cdp, home });
+      } finally {
+        await context.close();
+      }
+    },
+    { scope: 'worker' },
+  ],
+  uploadExtension: async ({ uploadBrowser: { context, cdp, home } }, use) => {
+    const { id } = await cdp.send('Extensions.loadUnpacked', {
+      path: path.resolve('dist'),
+    });
+    try {
+      await use({ context, id });
+    } finally {
+      await Promise.all(
+        context
+          .pages()
+          .filter((page) => page !== home)
+          .map((page) => page.close()),
+      );
+      // Uninstall waits for Chromium to remove the extension's storage and grants.
+      await cdp.send('Extensions.uninstall', { id });
+      await context.clearCookies();
+    }
+  },
+});
+
 interface Upload {
   authorization: string | undefined;
   fields: string[];
@@ -25,7 +76,7 @@ interface Upload {
   content: Buffer;
 }
 
-let server: Server;
+let server: Server | undefined;
 let baseUrl: string;
 let uploads: Upload[] = [];
 let sourceRequests = 0;
@@ -97,9 +148,8 @@ async function screenshot(name: string): Promise<void> {
   });
 }
 
-test.beforeAll(async () => {
-  await mkdir(screenshots, { recursive: true });
-  server = createServer(async (request, response) => {
+async function startFixtureServer(): Promise<void> {
+  const fixture = createServer(async (request, response) => {
     try {
       if (request.method === 'GET' && request.url === '/paperless/') {
         response.writeHead(200, { 'content-type': 'text/html' });
@@ -213,11 +263,13 @@ test.beforeAll(async () => {
         const document = form.get('document');
         if (!(document instanceof File))
           throw new Error('Upload did not contain a file');
+        const content = Buffer.from(await document.arrayBuffer());
+        if (response.destroyed) return;
         uploads.push({
           authorization: request.headers.authorization,
           fields: [...form.keys()],
           name: document.name,
-          content: Buffer.from(await document.arrayBuffer()),
+          content,
         });
         if (slow)
           await new Promise<void>((resolve) => {
@@ -243,12 +295,13 @@ test.beforeAll(async () => {
       response.end(String(error));
     }
   });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
+  await new Promise<void>((resolve) => fixture.listen(0, '127.0.0.1', resolve));
+  server = fixture;
+  const address = fixture.address();
   if (!address || typeof address === 'string')
     throw new Error('Fixture server has no TCP address');
   baseUrl = `http://127.0.0.1:${address.port}/paperless/`;
-});
+}
 
 async function grantWebAccess(): Promise<void> {
   // Pregrant the one-time web permission through Chrome's real management API. Native
@@ -279,7 +332,7 @@ async function grantWebAccess(): Promise<void> {
   await manager.close();
 }
 
-test.beforeEach(async () => {
+test.beforeEach(async ({ uploadExtension }) => {
   uploads = [];
   sourceRequests = 0;
   sourceStatus = 200;
@@ -299,42 +352,26 @@ test.beforeEach(async () => {
   redirectVisits = 0;
   slow = false;
   release = undefined;
-  const extensionPath = path.resolve('dist');
-  context = await chromium.launchPersistentContext('', {
-    channel: 'chromium',
-    ...browserLocale('de'),
-    headless: true,
-    viewport: { width: 390, height: 700 },
-    colorScheme: 'light',
-    args: [
-      '--lang=de',
-      `--disable-extensions-except=${extensionPath}`,
-      `--load-extension=${extensionPath}`,
-      '--disable-features=ExtensionsMenuAccessControl',
-    ],
-  });
-  const worker =
-    context.serviceWorkers()[0] ??
-    (await context.waitForEvent('serviceworker'));
-  const extensionId = new URL(worker.url()).host;
-  popupUrl = `chrome-extension://${extensionId}/popup.html`;
-
+  context = uploadExtension.context;
+  popupUrl = `chrome-extension://${uploadExtension.id}/popup.html`;
+  await startFixtureServer();
   await grantWebAccess();
   popup = await openPopup();
   await expect(popup.locator('#settings-panel')).toBeVisible();
 });
 
 test.afterEach(async () => {
+  const fixture = server;
+  if (!fixture) return;
+  server = undefined;
+  const closed = new Promise<void>((resolve, reject) => {
+    fixture.close((error) => (error ? reject(error) : resolve()));
+    fixture.closeAllConnections();
+  });
   releaseReplacementProfile?.();
   release?.();
   releaseTask?.();
-  await context?.close();
-});
-
-test.afterAll(async () => {
-  await new Promise<void>((resolve, reject) =>
-    server.close((error) => (error ? reject(error) : resolve())),
-  );
+  await closed;
 });
 
 test('setup and file chooser upload work when the public API root redirects to Swagger', async () => {
