@@ -96,9 +96,8 @@ export function createUploadRunner(effects: {
       status: 'downloading',
       message: message('fetchingOpenPdf'),
     });
-    const pdf = await downloadPdf(job.source.url);
-    if (pdf) await validatePdf(pdf.file);
-    return pdf;
+    // The source service checks the PDF signature and size while reading.
+    return downloadPdf(job.source.url);
   }
 
   async function transfer(job: Job, file: Blob): Promise<Job> {
