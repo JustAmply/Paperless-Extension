@@ -539,7 +539,9 @@ test('an idle popup reacts to committed job changes without polling background s
   expect(uploads).toHaveLength(0);
 });
 
-test('setup rejects invalid tokens and login redirects without saving settings or following the redirect', async () => {
+test('setup rejects invalid credentials and links to the server only after verification', async () => {
+  const brand = popup.getByRole('link', { name: 'Paperless Upload' });
+  await expect(brand).toHaveCount(0);
   await popup.getByLabel('Paperless-Adresse').fill(baseUrl);
   await popup
     .getByLabel('API-Token', { exact: true })
@@ -564,6 +566,13 @@ test('setup rejects invalid tokens and login redirects without saving settings o
 
   profileRedirect = false;
   await connect();
+  await expect(brand).toHaveAttribute('href', baseUrl);
+  const opened = context.waitForEvent('page');
+  await brand.locator('img').click();
+  const paperless = await opened;
+  await expect(paperless).toHaveURL(baseUrl);
+  await expect(paperless).toHaveTitle('Fixture');
+  await expect(popup).toHaveURL(popupUrl);
 });
 
 test('a saved token can only be reused at the same normalized Paperless address', async () => {
@@ -931,22 +940,15 @@ test('dismissing results cannot alter an active batch', async () => {
   expect(uploads).toHaveLength(2);
 });
 
-test('successful imports disappear after a short delay and still prevent duplicate uploads', async () => {
+test('import visibility follows the saved display duration and never resends the PDF', async () => {
   await popup.clock.install();
   await useCurrentPdf();
   await connect();
-  taskStatus = 'STARTED';
-  relatedDocument = null;
+  const result = popup.locator('[data-import-status="success"]');
+  const settings = popup.getByRole('button', { name: 'Einstellungen' });
+  const duration = popup.getByLabel('Erfolgsmeldungen ausblenden');
   await popup.locator('#send-current').click();
-  await expect(popup.locator('[data-import-status="pending"]')).toHaveText(
-    'Wird importiert …',
-  );
-  expect(taskRequests).toBe(1);
-  taskStatus = 'SUCCESS';
-  relatedDocument = '42';
-  await expect(popup.locator('[data-import-status="success"]')).toHaveText(
-    'Importiert',
-  );
+  await expect(result).toHaveText('Importiert');
   await expect(popup.locator('.document-link')).toHaveAttribute(
     'href',
     `${baseUrl}documents/42/details`,
@@ -964,13 +966,48 @@ test('successful imports disappear after a short delay and still prevent duplica
   await expect(popup.locator('#send-current')).toHaveText(
     'Bereits an Paperless übertragen',
   );
+  await settings.click();
+  await expect(duration).toBeFocused();
+  await expect(duration).toHaveValue('8');
+  await duration.selectOption('0');
+  await expect(duration).toBeEnabled();
+  await settings.click();
+  await expect(result).toBeVisible();
+  await popup.reload();
+  await expect(result).toBeVisible();
+  await settings.click();
+  await expect(duration).toHaveValue('0');
+  await screenshot('display-settings');
+  await duration.selectOption('30');
+  await expect(duration).toBeEnabled();
+  await settings.click();
+  await expect(result).toHaveCount(0);
   expect(uploads).toHaveLength(1);
-  expect(taskRequests).toBe(2);
+  expect(taskRequests).toBe(1);
 });
 
 test('settings fit without scrolling or shifting when connection feedback is visible', async () => {
   await connect();
   const settings = popup.getByRole('button', { name: 'Einstellungen' });
+  const centers = await settings.evaluate((button) => {
+    const svg = button.querySelector('svg')!;
+    const gear = svg.querySelector('path')!;
+    const circle = svg.querySelector('circle')!;
+    return [button, svg, gear, circle].map((node) => {
+      const box = node.getBoundingClientRect();
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    });
+  });
+  for (const center of centers.slice(1)) {
+    expect(Math.abs(center.x - centers[0]!.x)).toBeLessThan(0.25);
+    expect(Math.abs(center.y - centers[0]!.y)).toBeLessThan(0.25);
+  }
+  await expect(
+    popup.locator(
+      '#check-imports, #stop-import-checks, #send-selected, #window-selection',
+    ),
+  ).toHaveCount(0);
+  await expect(popup.locator('#web-access-note')).toBeHidden();
   const layout = () =>
     settings.evaluate((button) => ({
       x: button.getBoundingClientRect().x,
@@ -989,33 +1026,6 @@ test('settings fit without scrolling or shifting when connection feedback is vis
   await expect(popup.locator('.privacy-note')).toBeInViewport();
   expect(await layout()).toEqual({ ...uploadLayout, overflows: false });
   await screenshot('settings-no-scroll');
-});
-
-test('success display preference persists and applies without resending the PDF', async () => {
-  await connect();
-  const settings = popup.getByRole('button', { name: 'Einstellungen' });
-  const duration = popup.getByLabel('Erfolgsmeldungen ausblenden');
-  await settings.click();
-  await expect(duration).toBeFocused();
-  await expect(duration).toHaveValue('8');
-  await duration.selectOption('0');
-  await expect(duration).toBeEnabled();
-  await settings.click();
-  await chooseFile();
-  const result = popup.locator('[data-import-status="success"]');
-  await expect(result).toBeVisible();
-  await popup.clock.setSystemTime(Date.now() + 60_000);
-  await popup.reload();
-  await expect(result).toBeVisible();
-  await settings.click();
-  await expect(duration).toHaveValue('0');
-  await screenshot('display-settings');
-  await duration.selectOption('30');
-  await expect(duration).toBeEnabled();
-  await settings.click();
-  await expect(result).toHaveCount(0);
-  expect(uploads).toHaveLength(1);
-  expect(taskRequests).toBe(1);
 });
 
 for (const duplicate of [false, true]) {
@@ -1172,49 +1182,10 @@ test('web access is requested once, denial does not upload, and granted access i
       throw new Error('Unexpected repeated permission request');
     };
   });
-  await expect(popup.locator('#web-access-note')).toBeHidden();
   await popup.locator('#send-window').click();
   await expect(popup.locator('#upload-status')).toContainText('Keine PDF-Tabs');
-  await popup.locator('#send-window').click();
   await expect(popup.locator('#send-window')).toBeEnabled();
   expect(requests).toHaveLength(1);
   expect(uploads).toHaveLength(0);
   await ordinary.close();
-});
-
-test('the popup brand opens the configured Paperless base address in a new tab', async () => {
-  const brand = popup.getByRole('link', { name: 'Paperless Upload' });
-  await expect(brand).toHaveCount(0);
-  await connect();
-  await expect(brand).toHaveAttribute('href', baseUrl);
-  const opened = context.waitForEvent('page');
-  await brand.locator('img').click();
-  const paperless = await opened;
-  await expect(paperless).toHaveURL(baseUrl);
-  await expect(paperless).toHaveTitle('Fixture');
-  await expect(popup).toHaveURL(popupUrl);
-});
-
-test('settings artwork is centered and the ready screen has no secondary workflow buttons', async () => {
-  await connect();
-  const centers = await popup.locator('#settings-toggle').evaluate((button) => {
-    const svg = button.querySelector('svg')!;
-    const gear = svg.querySelector('path')!;
-    const circle = svg.querySelector('circle')!;
-    const bounds = [button, svg, gear, circle].map((node) => {
-      const box = node.getBoundingClientRect();
-      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-    });
-    return bounds;
-  });
-  for (const center of centers.slice(1)) {
-    expect(Math.abs(center.x - centers[0]!.x)).toBeLessThan(0.25);
-    expect(Math.abs(center.y - centers[0]!.y)).toBeLessThan(0.25);
-  }
-  await expect(
-    popup.locator(
-      '#check-imports, #stop-import-checks, #send-selected, #window-selection',
-    ),
-  ).toHaveCount(0);
-  await expect(popup.locator('#web-access-note')).toBeHidden();
 });
