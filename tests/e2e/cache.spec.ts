@@ -2,6 +2,8 @@ import { expect, test } from '@playwright/test';
 import path from 'node:path';
 
 test.use({ channel: 'chromium' });
+// Reuse the worker's browser while each schema fixture gets a fresh context.
+test.describe.configure({ mode: 'default' });
 
 test.beforeEach(async ({ page }) => {
   await page.route('http://localhost/**', (route) => {
