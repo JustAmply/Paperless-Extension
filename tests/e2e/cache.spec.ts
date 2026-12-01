@@ -229,3 +229,23 @@ test('staged captures retain their exact bytes until the last owner releases the
     remainingReferences: 0,
   });
 });
+
+test('a valid local batch can stage more than ten PDFs in selection order', async ({
+  page,
+}) => {
+  const names = Array.from(
+    { length: 11 },
+    (_, index) => `Local ${index + 1}.pdf`,
+  );
+  const jobs = await page.evaluate(async (names) => {
+    const { enqueue, getJobs } = (await import(
+      `${location.origin}/data/jobs.js`
+    )) as typeof import('../../src/data/jobs.js');
+    const files = names.map(
+      (name) => new File(['%PDF-1.7\n'], name, { type: 'application/pdf' }),
+    );
+    await enqueue(files, 'https://paperless.invalid/');
+    return (await getJobs()).map(({ name, status }) => ({ name, status }));
+  }, names);
+  expect(jobs).toEqual(names.map((name) => ({ name, status: 'queued' })));
+});

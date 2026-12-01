@@ -1,4 +1,5 @@
 import { browserLocale } from './locale.js';
+import { samplePdf } from './pdf-fixture.js';
 import { chromium, expect, test } from '@playwright/test';
 import { createServer } from 'node:http';
 import path from 'node:path';
@@ -16,12 +17,9 @@ test('uploads the visible invoice in a portal frame and a blank blob viewer with
     ],
   });
   const portal = context.pages()[0]!;
-  await portal.setContent('Invoice A');
-  const invoice = await portal.pdf();
-  await portal.setContent('Invoice B');
-  const blobInvoice = await portal.pdf();
-  await portal.setContent('Invoice C');
-  const remainingInvoice = await portal.pdf();
+  const invoice = samplePdf('Invoice A');
+  const blobInvoice = samplePdf('Invoice B');
+  const remainingInvoice = samplePdf('Invoice C');
   const sourceRequests: string[] = [];
   const uploads: Buffer[] = [];
   const server = createServer(async (request, response) => {
@@ -174,25 +172,29 @@ test('uploads the visible invoice in a portal frame and a blank blob viewer with
     }, blobInvoice.toString('base64'));
     const blank = await blankEvent;
     const hidden = await context.newPage();
-    await hidden.goto(new URL('hidden-preview', base).href);
     const choices = await context.newPage();
-    await choices.goto(new URL('choices', base).href);
-    for (const page of [portal, blank, hidden, choices]) {
-      await expect
-        .poll(
-          () =>
-            page
-              .frames()
-              .filter((frame) =>
-                frame
-                  .url()
-                  .startsWith(
-                    'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/',
-                  ),
-              ).length,
-        )
-        .toBe(page === choices ? 2 : 1);
-    }
+    await Promise.all([
+      hidden.goto(new URL('hidden-preview', base).href),
+      choices.goto(new URL('choices', base).href),
+    ]);
+    await Promise.all(
+      [portal, blank, hidden, choices].map((page) =>
+        expect
+          .poll(
+            () =>
+              page
+                .frames()
+                .filter((frame) =>
+                  frame
+                    .url()
+                    .startsWith(
+                      'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/',
+                    ),
+                ).length,
+          )
+          .toBe(page === choices ? 2 : 1),
+      ),
+    );
 
     await portal.bringToFront();
     const popupEvent = context.waitForEvent('page');

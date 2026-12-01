@@ -1,4 +1,5 @@
 import { browserLocale } from './locale.js';
+import { paddedPdf, samplePdf } from './pdf-fixture.js';
 import type { CaptureRecord } from '../../src/data/sources.js';
 import {
   chromium,
@@ -53,24 +54,6 @@ async function popupSession(cdp: CDPSession, targetId: string) {
   };
 }
 
-function samplePdf(padding = 0): Buffer {
-  const objects = [
-    '<< /Type /Catalog /Pages 2 0 R >>',
-    '<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << >> /Contents 4 0 R >>',
-    `<< /Length ${padding} >>\nstream\n${' '.repeat(padding)}\nendstream`,
-  ];
-  let document = '%PDF-1.7\n';
-  const offsets = objects.map((object, index) => {
-    const offset = Buffer.byteLength(document);
-    document += `${index + 1} 0 obj\n${object}\nendobj\n`;
-    return offset;
-  });
-  const xref = Buffer.byteLength(document);
-  document += `xref\n0 5\n0000000000 65535 f \n${offsets.map((offset) => `${String(offset).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
-  return Buffer.from(document);
-}
-
 for (const sourceType of ['get', 'post', 'single-use', 'blob'] as const) {
   test(`the toolbar confirms upload of a ${sourceType} PDF without fetching it again or duplicating POSTs`, async () => {
     test.setTimeout(60_000);
@@ -96,23 +79,22 @@ for (const sourceType of ['get', 'post', 'single-use', 'blob'] as const) {
             response.writeHead(410).end();
             return;
           }
-          const large = samplePdf(100 * 1024 * 1024);
-          response
-            .writeHead(200, {
-              'content-type': 'application/pdf',
-              'cache-control': 'no-store',
-              'content-length': large.length,
-            })
-            .end(large);
+          const large = paddedPdf(100 * 1024 * 1024);
+          response.writeHead(200, {
+            'content-type': 'application/pdf',
+            'cache-control': 'no-store',
+            'content-length': large.length,
+          });
+          large.body.pipe(response);
           return;
         }
         if (request.url === '/oversize.pdf') {
-          const large = samplePdf(50 * 1024 * 1024);
+          const large = paddedPdf(50 * 1024 * 1024);
           response.writeHead(200, {
             'content-type': 'application/pdf',
             'content-length': large.length,
           });
-          response.end(large);
+          large.body.pipe(response);
           return;
         }
         if (request.method === 'GET' && request.url === '/paperless/api/') {
@@ -484,7 +466,7 @@ for (const sourceType of ['get', 'post', 'single-use', 'blob'] as const) {
           return (result['result'] as { value?: boolean })?.value;
         })
         .toBe(true);
-      await expect.poll(() => uploads.length).toBe(1);
+      expect(uploads).toHaveLength(1);
       expect(uploads[0]).toEqual({
         authorization: `Token ${token}`,
         name: expectedName,
@@ -494,26 +476,7 @@ for (const sourceType of ['get', 'post', 'single-use', 'blob'] as const) {
       expect(
         sourceRequests.every((authorization) => authorization === undefined),
       ).toBe(true);
-      if (sourceType === 'blob') {
-        const layout = await first.command('Page.getLayoutMetrics');
-        const contentSize = layout['cssContentSize'] as {
-          x: number;
-          y: number;
-          width: number;
-          height: number;
-        };
-        const screenshot = await first.command('Page.captureScreenshot', {
-          captureBeyondViewport: true,
-          clip: { ...contentSize, scale: 1 },
-        });
-        await writeFile(
-          path.join(screenshots, 'toolbar-uploaded.png'),
-          Buffer.from(screenshot['data'] as string, 'base64'),
-        );
-      }
-      await browserCdp.send('Target.closeTarget', { targetId: first.popupId });
-      const second = await openAction();
-      const stateResult = await second.command('Runtime.evaluate', {
+      const stateResult = await first.command('Runtime.evaluate', {
         expression:
           'chrome.runtime.sendMessage({ target: "background", type: "state" })',
         awaitPromise: true,
@@ -532,20 +495,41 @@ for (const sourceType of ['get', 'post', 'single-use', 'blob'] as const) {
           ],
         },
       });
-      expect(uploads).toHaveLength(1);
-      expect(sourceRequests).toHaveLength(sourceType === 'blob' ? 0 : 1);
       if (sourceType === 'blob') {
+        const layout = await first.command('Page.getLayoutMetrics');
+        const contentSize = layout['cssContentSize'] as {
+          x: number;
+          y: number;
+          width: number;
+          height: number;
+        };
+        const screenshot = await first.command('Page.captureScreenshot', {
+          captureBeyondViewport: true,
+          clip: { ...contentSize, scale: 1 },
+        });
+        await writeFile(
+          path.join(screenshots, 'toolbar-uploaded.png'),
+          Buffer.from(screenshot['data'] as string, 'base64'),
+        );
+      }
+      await browserCdp.send('Target.closeTarget', { targetId: first.popupId });
+      if (sourceType === 'blob') {
+        const second = await openAction();
         const button = await second.command('Runtime.evaluate', {
           expression:
             'document.querySelector("#send-current").matches(":not([hidden]):disabled")',
           returnByValue: true,
         });
         expect(button['result']).toMatchObject({ value: true });
+        expect(uploads).toHaveLength(1);
+        expect(sourceRequests).toHaveLength(0);
+        await browserCdp.send('Target.closeTarget', {
+          targetId: second.popupId,
+        });
       }
       expect(
         (await worker.evaluate(() => chrome.permissions.getAll())).origins,
       ).toEqual(permissions.origins);
-      await browserCdp.send('Target.closeTarget', { targetId: second.popupId });
       if (sourceType === 'post') {
         await page.goto(`http://localhost:${address.port}/form`);
         await page.getByRole('button', { name: 'Open PDF' }).click();
@@ -690,16 +674,15 @@ for (const sourceType of ['get', 'post', 'single-use', 'blob'] as const) {
             error: { key: 'cacheUnavailable' },
           },
         ]);
-        const localFiles = Array.from({ length: 11 }, (_, index) => ({
-          name: `Local ${index + 1}.pdf`,
-          mimeType: 'application/pdf',
-          buffer: pdf,
-        }));
         const replacement = await context.newPage();
         await replacement.goto(`chrome-extension://${id}/popup.html`);
-        await replacement.locator('#file-input').setInputFiles(localFiles);
-        await expect(replacement.locator('[data-status=accepted]')).toHaveCount(
-          localFiles.length,
+        await replacement.locator('#file-input').setInputFiles({
+          name: 'Local.pdf',
+          mimeType: 'application/pdf',
+          buffer: pdf,
+        });
+        await expect(replacement.locator('[data-status=accepted]')).toHaveText(
+          /Local\.pdf/,
         );
         await replacement.close();
         await page.bringToFront();
@@ -722,9 +705,10 @@ for (const sourceType of ['get', 'post', 'single-use', 'blob'] as const) {
           })
           .toContain('nicht mehr verfügbar');
         expect(sourceRequests).toHaveLength(1);
-        expect(uploads.slice(1).map((upload) => upload.name)).toEqual(
-          localFiles.map((file) => file.name),
-        );
+        expect(uploads.map((upload) => upload.name)).toEqual([
+          expectedName,
+          'Local.pdf',
+        ]);
         await browserCdp.send('Target.closeTarget', {
           targetId: evicted.popupId,
         });

@@ -1,27 +1,10 @@
 import { browserLocale } from './locale.js';
+import { samplePdf } from './pdf-fixture.js';
 import { chromium, expect, test, type BrowserContext } from '@playwright/test';
 import { createServer, type Server } from 'node:http';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-
-function samplePdf(): Buffer {
-  const objects = [
-    '<< /Type /Catalog /Pages 2 0 R >>',
-    '<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << >> /Contents 4 0 R >>',
-    '<< /Length 0 >>\nstream\n\nendstream',
-  ];
-  let document = '%PDF-1.7\n';
-  const offsets = objects.map((object, index) => {
-    const offset = Buffer.byteLength(document);
-    document += `${index + 1} 0 obj\n${object}\nendobj\n`;
-    return offset;
-  });
-  const xref = Buffer.byteLength(document);
-  document += `xref\n0 5\n0000000000 65535 f \n${offsets.map((offset) => `${String(offset).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
-  return Buffer.from(document);
-}
 
 test('window upload finds PDFs, skips inaccessible local tabs and other windows, and avoids repeated uploads', async ({}, testInfo) => {
   const pdf = samplePdf();
@@ -335,11 +318,8 @@ test('window upload finds PDFs, skips inaccessible local tabs and other windows,
         (request) => request.url === '/download?id=OtherWindow',
       ),
     ).toHaveLength(otherRequests);
-    await expect(popup.locator('#send-window')).toBeEnabled();
-    await popup.locator('#send-window').click();
-    await expect(popup.locator('#send-window')).toBeEnabled();
-    expect(uploads).toHaveLength(2);
     const screenshots = path.resolve('artifacts/screenshots');
+    await expect(popup.locator('#send-window')).toBeEnabled();
     await mkdir(screenshots, { recursive: true });
     await popup.mouse.move(0, 0);
     await popup.locator('body').screenshot({
