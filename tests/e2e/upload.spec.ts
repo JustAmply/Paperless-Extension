@@ -120,11 +120,17 @@ async function chooseFile(
   name = 'Rechnung März.pdf',
   content = pdf,
 ): Promise<void> {
+  await chooseFiles({ name, buffer: content });
+}
+
+async function chooseFiles(
+  ...files: { name: string; buffer: Buffer }[]
+): Promise<void> {
   const chooser = popup.waitForEvent('filechooser');
   await popup.getByRole('button', { name: 'Dateien wählen' }).click();
   await (
     await chooser
-  ).setFiles({ name, mimeType: 'application/pdf', buffer: content });
+  ).setFiles(files.map((file) => ({ ...file, mimeType: 'application/pdf' })));
 }
 
 async function expectRunnerFinished(): Promise<void> {
@@ -649,7 +655,7 @@ test('an ordinary web page does not offer a current PDF upload, even with a PDF 
   await screenshot('ordinary-page');
 });
 
-test('opening the popup and saving settings require an explicit current PDF upload, including failed retries', async () => {
+test('opening the popup and saving settings require an explicit current PDF upload after errors', async () => {
   await useCurrentPdf();
   await connect();
   const send = popup.locator('#send-current');
@@ -675,6 +681,16 @@ test('opening the popup and saving settings require an explicit current PDF uplo
   expect(uploads).toHaveLength(1);
 
   status = 200;
+  sourceBody = Buffer.from('<html>Sign in</html>');
+  await send.click();
+  await expect(
+    popup.locator('#job-list [data-status="skipped"]'),
+  ).toContainText('Keine PDF');
+  await expect(send).toBeEnabled();
+  expect(sourceRequests).toBe(2);
+  expect(uploads).toHaveLength(1);
+
+  sourceBody = pdf;
   await send.click();
   await expect(
     popup.locator('#job-list [data-status="accepted"]'),
@@ -685,7 +701,7 @@ test('opening the popup and saving settings require an explicit current PDF uplo
     popup.locator('#job-list [data-status="accepted"]'),
   ).toBeVisible();
   await expect(send).toBeDisabled();
-  expect(sourceRequests).toBe(2);
+  expect(sourceRequests).toBe(3);
   expect(uploads).toHaveLength(2);
 });
 
@@ -716,25 +732,7 @@ test('a source 404 can be dismissed permanently without retrying or uploading', 
   expect(uploads).toHaveLength(1);
 });
 
-test('non-PDF responses remain visible and do not lock the current action', async () => {
-  await useCurrentPdf();
-  await connect();
-  sourceBody = Buffer.from('<html>Sign in</html>');
-  await popup.locator('#send-current').click();
-  await expect(
-    popup.locator('#job-list [data-status="skipped"]'),
-  ).toContainText('Keine PDF');
-  await expect(popup.locator('#send-current')).toBeEnabled();
-  expect(uploads).toHaveLength(0);
-  sourceBody = pdf;
-  await popup.locator('#send-current').click();
-  await expect(
-    popup.locator('#job-list [data-status="accepted"]'),
-  ).toBeVisible();
-  expect(uploads).toHaveLength(1);
-});
-
-test('an uncertain current PDF stays locked after reopening and dismissing another error', async () => {
+test('an uncertain current PDF stays locked after an invalid selection and a valid drop stays uploadable', async () => {
   await useCurrentPdf();
   await connect();
   status = 502;
@@ -750,8 +748,14 @@ test('an uncertain current PDF stays locked after reopening and dismissing anoth
   ).toBeVisible();
   await expect(send).toBeVisible();
   await expect(send).toBeDisabled();
-  await chooseFile('invalid.pdf', Buffer.from('not a PDF'));
-  await expect(popup.locator('#upload-status')).toContainText('keine PDF');
+  await chooseFiles(
+    { name: 'valid.pdf', buffer: pdf },
+    { name: 'fake.pdf', buffer: Buffer.from('<html>This is not a PDF</html>') },
+  );
+  await expect(popup.locator('#upload-status')).toContainText(
+    /fake\.pdf.*keine PDF/,
+  );
+  await expect(popup.locator('#job-list li')).toHaveCount(1);
   await popup.getByRole('button', { name: 'Meldungen schließen' }).click();
   await expect(popup.locator('#upload-status')).toBeEmpty();
   await expect(
@@ -760,27 +764,8 @@ test('an uncertain current PDF stays locked after reopening and dismissing anoth
   await expect(send).toBeDisabled();
   expect(sourceRequests).toBe(1);
   expect(uploads).toHaveLength(1);
-});
 
-test('invalid files stay local and a dropped PDF uploads', async () => {
-  await connect();
-  const chooser = popup.waitForEvent('filechooser');
-  await popup.getByRole('button', { name: 'Dateien wählen' }).click();
-  await (
-    await chooser
-  ).setFiles([
-    { name: 'valid.pdf', mimeType: 'application/pdf', buffer: pdf },
-    {
-      name: 'fake.pdf',
-      mimeType: 'application/pdf',
-      buffer: Buffer.from('<html>This is not a PDF</html>'),
-    },
-  ]);
-  await expect(popup.locator('#upload-status')).toContainText(
-    /fake\.pdf.*keine PDF/,
-  );
-  await expect(popup.locator('#job-list li')).toHaveCount(0);
-  expect(uploads).toHaveLength(0);
+  status = 200;
   const transfer = await popup.evaluateHandle(
     (content) => {
       const data = new DataTransfer();
@@ -800,23 +785,31 @@ test('invalid files stay local and a dropped PDF uploads', async () => {
   await expect(
     popup.locator('#job-list [data-status="accepted"]'),
   ).toContainText('Dropped.pdf');
-  expect(uploads).toHaveLength(1);
-  expect(uploads[0]?.content).toEqual(pdf);
+  expect(uploads).toHaveLength(2);
+  expect(uploads[1]).toMatchObject({ name: 'Dropped.pdf', content: pdf });
 });
 
-test('an upload and its early import follow-up finish after the popup closes', async () => {
+test('uploads remain sequential and early import checks continue after closing the popup', async () => {
   await connect();
   slow = true;
   slowTask = true;
   taskStatus = 'PENDING';
-  await chooseFile('Slow.pdf');
+  await chooseFiles(
+    { name: 'First.pdf', buffer: pdf },
+    { name: 'Second.pdf', buffer: pdf },
+  );
   await expect.poll(() => uploads.length).toBe(1);
   await expect(
     popup.locator('#job-list [data-status="uploading"]'),
-  ).toBeVisible();
+  ).toContainText('First.pdf');
+  await expect(popup.locator('#job-list [data-status="queued"]')).toContainText(
+    'Second.pdf',
+  );
+  expect(uploads.map((upload) => upload.name)).toEqual(['First.pdf']);
   await popup.close();
   expect(taskRequests).toBe(0);
   release?.();
+  await expect.poll(() => uploads.length).toBe(2);
   await expect.poll(() => taskRequests).toBe(1);
   slowTask = false;
   taskStatus = 'SUCCESS';
@@ -825,57 +818,24 @@ test('an upload and its early import follow-up finish after the popup closes', a
   popup = await openPopup();
   await expect(
     popup
-      .locator('#job-list li')
-      .filter({ hasText: 'Slow.pdf' })
+      .locator('#job-list [data-status="accepted"]')
+      .filter({ hasText: 'First.pdf' })
       .locator('[data-import-status="success"]'),
   ).toBeVisible();
-  expect(uploads).toHaveLength(1);
-});
-
-test('a multi-file batch waits for each upload before starting the next', async () => {
-  await connect();
-  slow = true;
+  await expect(
+    popup.locator('#job-list [data-status="uploading"]'),
+  ).toContainText('Second.pdf');
   taskStatus = 'PENDING';
-  const chooser = popup.waitForEvent('filechooser');
-  await popup.getByRole('button', { name: 'Dateien wählen' }).click();
-  await (
-    await chooser
-  ).setFiles([
-    { name: 'First.pdf', mimeType: 'application/pdf', buffer: pdf },
-    { name: 'Second.pdf', mimeType: 'application/pdf', buffer: pdf },
-  ]);
-  await expect(
-    popup.locator('#job-list [data-status="uploading"]'),
-  ).toContainText('First.pdf');
-  await expect(popup.locator('#job-list [data-status="queued"]')).toContainText(
-    'Second.pdf',
-  );
-  expect(uploads.map((upload) => upload.name)).toEqual(['First.pdf']);
-  release?.();
-  await expect.poll(() => uploads.length).toBe(2);
-  await expect(
-    popup.locator('#job-list [data-status="accepted"]'),
-  ).toContainText('First.pdf');
-  await expect(
-    popup.locator('#job-list [data-status="uploading"]'),
-  ).toContainText('Second.pdf');
-  const firstImport = popup
-    .locator('#job-list li')
-    .filter({ hasText: 'First.pdf' });
-  await expect(
-    firstImport.locator('[data-import-status="pending"]'),
-  ).toBeVisible();
-  taskStatus = 'SUCCESS';
-  await expect(
-    firstImport.locator('[data-import-status="success"]'),
-  ).toBeVisible();
-  await expect(
-    popup.locator('#job-list [data-status="uploading"]'),
-  ).toContainText('Second.pdf');
   release?.();
   await expect(popup.locator('#job-list [data-status="accepted"]')).toHaveCount(
     2,
   );
+  await expect(
+    popup
+      .locator('#job-list li')
+      .filter({ hasText: 'Second.pdf' })
+      .locator('[data-import-status="pending"]'),
+  ).toHaveText('Wird importiert …');
   expect(uploads.map((upload) => upload.name)).toEqual([
     'First.pdf',
     'Second.pdf',
