@@ -659,18 +659,17 @@ test('a saved token can only be reused at the same normalized Paperless address'
 });
 
 async function useCurrentPdf(): Promise<void> {
-  // Simulate an uncaptured PDF viewer so the upload's GET is the first
-  // source request. Storage, requests, and upload processing stay real.
+  const url = new URL('/current.pdf', baseUrl).href;
+  const source = await context.newPage();
+  // Keep the address real for tab events without using up the source GET.
+  await source.route(url, (route) => route.fulfill({ contentType: 'text/html' }));
+  await source.goto(url);
+  await source.bringToFront();
   await popup.addInitScript((url) => {
-    const query = chrome.tabs.query.bind(chrome.tabs);
-    chrome.tabs.query = async (queryInfo) => {
-      const tabs = await query(queryInfo);
-      return queryInfo.active ? tabs.map((tab) => ({ ...tab, url })) : tabs;
-    };
     chrome.scripting.executeScript = async () => [
       { frameId: 0, result: { type: 'application/pdf', url } },
     ];
-  }, new URL('/current.pdf', baseUrl).href);
+  }, url);
   await popup.reload();
 }
 
