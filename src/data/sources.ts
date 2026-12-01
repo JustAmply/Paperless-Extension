@@ -8,6 +8,7 @@ import {
 import { openDatabase } from './database.js';
 import { notifyChange } from './changes.js';
 import {
+  captureKey,
   capturedFileKey,
   releaseCapturedFile,
   type SourceFileKey,
@@ -30,10 +31,6 @@ export interface CaptureRecord extends Source {
 export type CapturedPdf = Omit<CaptureRecord, 'fileSize' | 'bodyKey'> & {
   file?: Blob;
 };
-
-export function captureKey(source: Source): string | number {
-  return source.documentId ?? source.tabId;
-}
 
 function matchesCapturedFile(
   pdf: CaptureRecord | undefined,

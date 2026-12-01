@@ -1,11 +1,16 @@
+import type { Source } from '../shared/model.js';
 import type { CaptureRecord } from './sources.js';
 
 type CaptureKey = string | number;
 export type SourceFileKey = CaptureKey | [CaptureKey, string];
 export type StagedCapture = { bodyKey: SourceFileKey };
 
+export function captureKey(source: Source): CaptureKey {
+  return source.documentId ?? source.tabId;
+}
+
 export function capturedFileKey(record: CaptureRecord): SourceFileKey {
-  return record.bodyKey ?? record.documentId ?? record.tabId;
+  return record.bodyKey ?? captureKey(record);
 }
 
 export function releaseCapturedFile(

@@ -11,8 +11,9 @@ import {
 import { pdfName, validatePdf } from '../shared/pdf.js';
 import { notifyChange } from './changes.js';
 import { openDatabase as open } from './database.js';
-import { captureKey, type CaptureRecord } from './sources.js';
+import type { CaptureRecord } from './sources.js';
 import {
+  captureKey,
   capturedFileKey,
   releaseCapturedFile,
   type StagedCapture,
