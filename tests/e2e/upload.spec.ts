@@ -117,24 +117,24 @@ interface Upload {
 
 let server: Server | undefined;
 let baseUrl: string;
-let uploads: Upload[] = [];
-let sourceRequests = 0;
-let sourceStatus = 200;
-let sourceBody = pdf;
-let taskRequests = 0;
-let otherServerTaskRequests = 0;
-let taskStatus = 'SUCCESS';
-let taskHttpStatus = 200;
-let relatedDocument: string | null = '42';
-let slowTask = false;
+let uploads: Upload[];
+let sourceRequests: number;
+let sourceStatus: number;
+let sourceBody: Buffer;
+let taskRequests: number;
+let otherServerTaskRequests: number;
+let taskStatus: string;
+let taskHttpStatus: number;
+let relatedDocument: string | null;
+let slowTask: boolean;
 let releaseTask: (() => void) | undefined;
-let status = 200;
-let profileRedirect = false;
-let replacementProfileRequests = 0;
-let pauseReplacementProfile = false;
+let status: number;
+let profileRedirect: boolean;
+let replacementProfileRequests: number;
+let pauseReplacementProfile: boolean;
 let releaseReplacementProfile: (() => void) | undefined;
-let redirectVisits = 0;
-let slow = false;
+let redirectVisits: number;
+let slow: boolean;
 let release: (() => void) | undefined;
 let context: BrowserContext;
 let popup: Page;
@@ -662,7 +662,9 @@ async function useCurrentPdf(): Promise<void> {
   const url = new URL('/current.pdf', baseUrl).href;
   const source = await context.newPage();
   // Keep the address real for tab events without using up the source GET.
-  await source.route(url, (route) => route.fulfill({ contentType: 'text/html' }));
+  await source.route(url, (route) =>
+    route.fulfill({ contentType: 'text/html' }),
+  );
   await source.goto(url);
   await source.bringToFront();
   await popup.addInitScript((url) => {
