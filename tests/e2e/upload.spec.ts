@@ -19,53 +19,91 @@ const replacementToken = 'replacement-fixture-token';
 const taskId = '12345678-1234-4567-89ab-123456789abc';
 const screenshots = path.resolve('artifacts/screenshots');
 
+interface UploadBrowser {
+  context: BrowserContext;
+  cdp: CDPSession;
+  manager: Page;
+}
+
+interface UploadExtension {
+  context: BrowserContext;
+  id: string;
+}
+
+async function withUploadBrowser(
+  use: (browser: UploadBrowser) => Promise<void>,
+): Promise<void> {
+  await mkdir(screenshots, { recursive: true });
+  const context = await chromium.launchPersistentContext('', {
+    channel: 'chromium',
+    ...browserLocale('de'),
+    headless: true,
+    viewport: { width: 390, height: 700 },
+    colorScheme: 'light',
+    ignoreDefaultArgs: ['--disable-extensions'],
+    args: [
+      '--lang=de',
+      '--disable-features=ExtensionsMenuAccessControl',
+      '--enable-unsafe-extension-debugging',
+    ],
+  });
+  try {
+    const cdp = await context.browser()!.newBrowserCDPSession();
+    const manager = context.pages()[0] ?? (await context.newPage());
+    await manager.goto('chrome://extensions/');
+    await use({ context, cdp, manager });
+  } finally {
+    await context.close();
+  }
+}
+
+async function installUploadExtension({
+  context,
+  cdp,
+  manager,
+}: UploadBrowser): Promise<UploadExtension> {
+  const { id } = await cdp.send('Extensions.loadUnpacked', {
+    path: path.resolve('dist'),
+  });
+  await grantWebAccess(manager, id);
+  return { context, id };
+}
+
 const test = base.extend<
-  { uploadExtension: { context: BrowserContext; id: string } },
-  { uploadBrowser: { context: BrowserContext; cdp: CDPSession; home: Page } }
+  { uploadExtension: UploadExtension },
+  { uploadBrowser: UploadBrowser }
 >({
   uploadBrowser: [
     async ({}, use) => {
-      await mkdir(screenshots, { recursive: true });
-      const context = await chromium.launchPersistentContext('', {
-        channel: 'chromium',
-        ...browserLocale('de'),
-        headless: true,
-        viewport: { width: 390, height: 700 },
-        colorScheme: 'light',
-        ignoreDefaultArgs: ['--disable-extensions'],
-        args: [
-          '--lang=de',
-          '--disable-features=ExtensionsMenuAccessControl',
-          '--enable-unsafe-extension-debugging',
-        ],
-      });
-      try {
-        const cdp = await context.browser()!.newBrowserCDPSession();
-        const home = context.pages()[0] ?? (await context.newPage());
-        await use({ context, cdp, home });
-      } finally {
-        await context.close();
-      }
+      await withUploadBrowser(use);
     },
     { scope: 'worker' },
   ],
-  uploadExtension: async ({ uploadBrowser: { context, cdp, home } }, use) => {
-    const { id } = await cdp.send('Extensions.loadUnpacked', {
-      path: path.resolve('dist'),
-    });
+  uploadExtension: async ({ uploadBrowser }, use) => {
+    const { context, cdp, manager } = uploadBrowser;
+    const extension = await installUploadExtension(uploadBrowser);
     try {
-      await use({ context, id });
+      await use(extension);
     } finally {
       await Promise.all(
         context
           .pages()
-          .filter((page) => page !== home)
+          .filter((page) => page !== manager)
           .map((page) => page.close()),
       );
       // Uninstall waits for Chromium to remove the extension's storage and grants.
-      await cdp.send('Extensions.uninstall', { id });
+      await cdp.send('Extensions.uninstall', { id: extension.id });
       await context.clearCookies();
     }
+  },
+});
+
+// Playwright installs its virtual clock across the entire browser context.
+const clockTest = test.extend({
+  uploadExtension: async ({}, use) => {
+    await withUploadBrowser(async (browser) => {
+      await use(await installUploadExtension(browser));
+    });
   },
 });
 
@@ -309,11 +347,9 @@ async function startFixtureServer(): Promise<void> {
   baseUrl = `http://127.0.0.1:${address.port}/paperless/`;
 }
 
-async function grantWebAccess(): Promise<void> {
+async function grantWebAccess(manager: Page, id: string): Promise<void> {
   // Pregrant the one-time web permission through Chrome's real management API. Native
   // permission dialogs are outside Playwright's page automation surface.
-  const manager = await context.newPage();
-  await manager.goto('chrome://extensions/');
   await manager.evaluate(
     async ({ id, host }) => {
       const browser = chrome as typeof chrome & {
@@ -333,9 +369,8 @@ async function grantWebAccess(): Promise<void> {
         });
       });
     },
-    { id: new URL(popupUrl).host, host: '*://*/*' },
+    { id, host: '*://*/*' },
   );
-  await manager.close();
 }
 
 test.beforeEach(async ({ uploadExtension }) => {
@@ -361,7 +396,6 @@ test.beforeEach(async ({ uploadExtension }) => {
   context = uploadExtension.context;
   popupUrl = `chrome-extension://${uploadExtension.id}/popup.html`;
   await startFixtureServer();
-  await grantWebAccess();
   popup = await openPopup();
   await expect(popup.locator('#settings-panel')).toBeVisible();
 });
@@ -438,106 +472,112 @@ test('setup and file chooser upload work when the public API root redirects to S
   expect(uploads).toHaveLength(1);
 });
 
-test('an idle popup reacts to committed job changes without polling background state', async () => {
-  await connect();
-  await popup.clock.install();
-  await popup.reload();
-  await expect(popup.locator('#upload-panel')).toBeVisible();
-  await popup.evaluate(() => {
-    let reads = 0;
-    document.body.dataset.stateReads = '0';
-    const send = chrome.runtime.sendMessage;
-    chrome.runtime.sendMessage = new Proxy(send, {
-      apply(target, receiver, args) {
-        if (args[0]?.type === 'state')
-          document.body.dataset.stateReads = String(++reads);
-        return Reflect.apply(target, receiver, args);
-      },
+clockTest(
+  'an idle popup reacts to committed job changes without polling background state',
+  async () => {
+    await connect();
+    await popup.clock.install();
+    await popup.reload();
+    await expect(popup.locator('#upload-panel')).toBeVisible();
+    await popup.evaluate(() => {
+      let reads = 0;
+      document.body.dataset.stateReads = '0';
+      const send = chrome.runtime.sendMessage;
+      chrome.runtime.sendMessage = new Proxy(send, {
+        apply(target, receiver, args) {
+          if (args[0]?.type === 'state')
+            document.body.dataset.stateReads = String(++reads);
+          return Reflect.apply(target, receiver, args);
+        },
+      });
     });
-  });
-  await popup.clock.runFor(1_100);
-  await expect(popup.locator('body')).toHaveAttribute('data-state-reads', '0');
+    await popup.clock.runFor(1_100);
+    await expect(popup.locator('body')).toHaveAttribute(
+      'data-state-reads',
+      '0',
+    );
 
-  const writer = await context.newPage();
-  await writer.goto(new URL('popup.css', popupUrl).href);
-  await writer.evaluate(async () => {
-    const { putJob } = (await import(
-      chrome.runtime.getURL('data/jobs.js')
-    )) as typeof import('../../src/data/jobs.js');
-    await putJob({
-      id: 'fixture',
-      name: 'Committed.pdf',
-      createdAt: Date.now(),
-      status: 'failed',
-      message: { key: 'fileUnavailable' },
+    const writer = await context.newPage();
+    await writer.goto(new URL('popup.css', popupUrl).href);
+    await writer.evaluate(async () => {
+      const { putJob } = (await import(
+        chrome.runtime.getURL('data/jobs.js')
+      )) as typeof import('../../src/data/jobs.js');
+      await putJob({
+        id: 'fixture',
+        name: 'Committed.pdf',
+        createdAt: Date.now(),
+        status: 'failed',
+        message: { key: 'fileUnavailable' },
+      });
+      await putJob({
+        id: 'untouched',
+        name: 'Untouched.pdf',
+        createdAt: Date.now() + 1,
+        status: 'failed',
+        message: { key: 'fileUnavailable' },
+      });
     });
-    await putJob({
-      id: 'untouched',
-      name: 'Untouched.pdf',
-      createdAt: Date.now() + 1,
-      status: 'failed',
-      message: { key: 'fileUnavailable' },
+    await expect(popup.locator('#job-list')).toContainText('Committed.pdf');
+    const untouched = await popup
+      .locator('[data-job-id="untouched"]')
+      .elementHandle();
+    await popup.evaluate(() => {
+      const body = document.body;
+      body.dataset.jobListReads = '0';
+      body.dataset.changedJobReads = '0';
+      const getAll = IDBObjectStore.prototype.getAll;
+      IDBObjectStore.prototype.getAll = new Proxy(getAll, {
+        apply(target, store, args) {
+          if (store.name === 'jobs')
+            body.dataset.jobListReads = String(
+              Number(body.dataset.jobListReads) + 1,
+            );
+          return Reflect.apply(target, store, args);
+        },
+      });
+      const get = IDBObjectStore.prototype.get;
+      IDBObjectStore.prototype.get = new Proxy(get, {
+        apply(target, store, args) {
+          if (store.name === 'jobs' && args[0] === 'fixture')
+            body.dataset.changedJobReads = String(
+              Number(body.dataset.changedJobReads) + 1,
+            );
+          return Reflect.apply(target, store, args);
+        },
+      });
     });
-  });
-  await expect(popup.locator('#job-list')).toContainText('Committed.pdf');
-  const untouched = await popup
-    .locator('[data-job-id="untouched"]')
-    .elementHandle();
-  await popup.evaluate(() => {
-    const body = document.body;
-    body.dataset.jobListReads = '0';
-    body.dataset.changedJobReads = '0';
-    const getAll = IDBObjectStore.prototype.getAll;
-    IDBObjectStore.prototype.getAll = new Proxy(getAll, {
-      apply(target, store, args) {
-        if (store.name === 'jobs')
-          body.dataset.jobListReads = String(
-            Number(body.dataset.jobListReads) + 1,
-          );
-        return Reflect.apply(target, store, args);
-      },
+    await writer.evaluate(async () => {
+      const { getJobs, putJob } = (await import(
+        chrome.runtime.getURL('data/jobs.js')
+      )) as typeof import('../../src/data/jobs.js');
+      const job = (await getJobs()).find(({ id }) => id === 'fixture')!;
+      await putJob({
+        ...job,
+        status: 'skipped',
+        message: { key: 'sourceNotPdf' },
+      });
     });
-    const get = IDBObjectStore.prototype.get;
-    IDBObjectStore.prototype.get = new Proxy(get, {
-      apply(target, store, args) {
-        if (store.name === 'jobs' && args[0] === 'fixture')
-          body.dataset.changedJobReads = String(
-            Number(body.dataset.changedJobReads) + 1,
-          );
-        return Reflect.apply(target, store, args);
-      },
-    });
-  });
-  await writer.evaluate(async () => {
-    const { getJobs, putJob } = (await import(
-      chrome.runtime.getURL('data/jobs.js')
-    )) as typeof import('../../src/data/jobs.js');
-    const job = (await getJobs()).find(({ id }) => id === 'fixture')!;
-    await putJob({
-      ...job,
-      status: 'skipped',
-      message: { key: 'sourceNotPdf' },
-    });
-  });
-  await expect(popup.locator('[data-job-id="fixture"]')).toHaveAttribute(
-    'data-status',
-    'skipped',
-  );
-  await expect(popup.locator('body')).toHaveAttribute(
-    'data-job-list-reads',
-    '0',
-  );
-  await expect(popup.locator('body')).toHaveAttribute(
-    'data-changed-job-reads',
-    '1',
-  );
-  expect(
-    await untouched?.evaluate(
-      (row) => row === document.querySelector('[data-job-id="untouched"]'),
-    ),
-  ).toBe(true);
-  expect(uploads).toHaveLength(0);
-});
+    await expect(popup.locator('[data-job-id="fixture"]')).toHaveAttribute(
+      'data-status',
+      'skipped',
+    );
+    await expect(popup.locator('body')).toHaveAttribute(
+      'data-job-list-reads',
+      '0',
+    );
+    await expect(popup.locator('body')).toHaveAttribute(
+      'data-changed-job-reads',
+      '1',
+    );
+    expect(
+      await untouched?.evaluate(
+        (row) => row === document.querySelector('[data-job-id="untouched"]'),
+      ),
+    ).toBe(true);
+    expect(uploads).toHaveLength(0);
+  },
+);
 
 test('setup rejects invalid credentials and links to the server only after verification', async () => {
   const brand = popup.getByRole('link', { name: 'Paperless Upload' });
@@ -940,51 +980,54 @@ test('dismissing results cannot alter an active batch', async () => {
   expect(uploads).toHaveLength(2);
 });
 
-test('import visibility follows the saved display duration and never resends the PDF', async () => {
-  await popup.clock.install();
-  await useCurrentPdf();
-  await connect();
-  const result = popup.locator('[data-import-status="success"]');
-  const settings = popup.getByRole('button', { name: 'Einstellungen' });
-  const duration = popup.getByLabel('Erfolgsmeldungen ausblenden');
-  await popup.locator('#send-current').click();
-  await expect(result).toHaveText('Importiert');
-  await expect(popup.locator('.document-link')).toHaveAttribute(
-    'href',
-    `${baseUrl}documents/42/details`,
-  );
-  await screenshot('import-success');
-  await popup.locator('.document-link').focus();
-  await popup.clock.fastForward(60_000);
-  await expect(popup.locator('.document-link')).toBeFocused();
-  await popup.keyboard.press('Shift+Tab');
-  await expect(popup.locator('#job-list li')).toHaveCount(0);
-  await expect(popup.locator('#batch-summary')).toBeHidden();
-  await popup.reload();
-  await expect(popup.locator('#job-list li')).toHaveCount(0);
-  await expect(popup.locator('#send-current')).toBeDisabled();
-  await expect(popup.locator('#send-current')).toHaveText(
-    'Bereits an Paperless übertragen',
-  );
-  await settings.click();
-  await expect(duration).toBeFocused();
-  await expect(duration).toHaveValue('8');
-  await duration.selectOption('0');
-  await expect(duration).toBeEnabled();
-  await settings.click();
-  await expect(result).toBeVisible();
-  await popup.reload();
-  await expect(result).toBeVisible();
-  await settings.click();
-  await expect(duration).toHaveValue('0');
-  await screenshot('display-settings');
-  await duration.selectOption('30');
-  await expect(duration).toBeEnabled();
-  await settings.click();
-  await expect(result).toHaveCount(0);
-  expect(uploads).toHaveLength(1);
-  expect(taskRequests).toBe(1);
-});
+clockTest(
+  'import visibility follows the saved display duration and never resends the PDF',
+  async () => {
+    await popup.clock.install();
+    await useCurrentPdf();
+    await connect();
+    const result = popup.locator('[data-import-status="success"]');
+    const settings = popup.getByRole('button', { name: 'Einstellungen' });
+    const duration = popup.getByLabel('Erfolgsmeldungen ausblenden');
+    await popup.locator('#send-current').click();
+    await expect(result).toHaveText('Importiert');
+    await expect(popup.locator('.document-link')).toHaveAttribute(
+      'href',
+      `${baseUrl}documents/42/details`,
+    );
+    await screenshot('import-success');
+    await popup.locator('.document-link').focus();
+    await popup.clock.fastForward(60_000);
+    await expect(popup.locator('.document-link')).toBeFocused();
+    await popup.keyboard.press('Shift+Tab');
+    await expect(popup.locator('#job-list li')).toHaveCount(0);
+    await expect(popup.locator('#batch-summary')).toBeHidden();
+    await popup.reload();
+    await expect(popup.locator('#job-list li')).toHaveCount(0);
+    await expect(popup.locator('#send-current')).toBeDisabled();
+    await expect(popup.locator('#send-current')).toHaveText(
+      'Bereits an Paperless übertragen',
+    );
+    await settings.click();
+    await expect(duration).toBeFocused();
+    await expect(duration).toHaveValue('8');
+    await duration.selectOption('0');
+    await expect(duration).toBeEnabled();
+    await settings.click();
+    await expect(result).toBeVisible();
+    await popup.reload();
+    await expect(result).toBeVisible();
+    await settings.click();
+    await expect(duration).toHaveValue('0');
+    await screenshot('display-settings');
+    await duration.selectOption('30');
+    await expect(duration).toBeEnabled();
+    await settings.click();
+    await expect(result).toHaveCount(0);
+    expect(uploads).toHaveLength(1);
+    expect(taskRequests).toBe(1);
+  },
+);
 
 test('settings fit without scrolling or shifting when connection feedback is visible', async () => {
   await connect();
@@ -1056,27 +1099,30 @@ for (const duplicate of [false, true]) {
   });
 }
 
-test('unavailable task permissions stay visible and can be dismissed without another POST', async () => {
-  await popup.clock.install();
-  await useCurrentPdf();
-  await connect();
-  taskHttpStatus = 403;
-  await popup.locator('#send-current').click();
-  await expect(
-    popup.locator('[data-import-status="unavailable"]'),
-  ).toContainText('Aufgaben-Berechtigung');
-  await popup.mouse.move(0, 0);
-  await popup.clock.fastForward(8_500);
-  await expect(
-    popup.locator('[data-import-status="unavailable"]'),
-  ).toBeVisible();
-  await expectRunnerFinished();
-  expect(taskRequests).toBe(1);
-  await popup.locator('#dismiss-results').click();
-  await expect(popup.locator('#job-list li')).toHaveCount(0);
-  await expect(popup.locator('#send-current')).toBeDisabled();
-  expect(uploads).toHaveLength(1);
-});
+clockTest(
+  'unavailable task permissions stay visible and can be dismissed without another POST',
+  async () => {
+    await popup.clock.install();
+    await useCurrentPdf();
+    await connect();
+    taskHttpStatus = 403;
+    await popup.locator('#send-current').click();
+    await expect(
+      popup.locator('[data-import-status="unavailable"]'),
+    ).toContainText('Aufgaben-Berechtigung');
+    await popup.mouse.move(0, 0);
+    await popup.clock.fastForward(8_500);
+    await expect(
+      popup.locator('[data-import-status="unavailable"]'),
+    ).toBeVisible();
+    await expectRunnerFinished();
+    expect(taskRequests).toBe(1);
+    await popup.locator('#dismiss-results').click();
+    await expect(popup.locator('#job-list li')).toHaveCount(0);
+    await expect(popup.locator('#send-current')).toBeDisabled();
+    expect(uploads).toHaveLength(1);
+  },
+);
 
 test('retrying an unavailable import status only sends another GET', async () => {
   await connect();
