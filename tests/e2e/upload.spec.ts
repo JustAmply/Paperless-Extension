@@ -1,4 +1,5 @@
 import { browserLocale } from './locale.js';
+import { samplePdf } from './pdf-fixture.js';
 import {
   chromium,
   expect,
@@ -673,7 +674,7 @@ async function useCurrentPdf(): Promise<void> {
   await popup.reload();
 }
 
-test('an ordinary web page does not offer a current PDF upload, even with a PDF suffix', async () => {
+test('the open popup follows PDF and HTML navigation in the same tab', async () => {
   await connect();
   const page = await context.newPage();
   const url = new URL('/not-a-pdf.pdf', baseUrl).href;
@@ -702,6 +703,15 @@ test('an ordinary web page does not offer a current PDF upload, even with a PDF 
   expect(sourceRequests).toBe(1);
   expect(uploads).toHaveLength(0);
   await screenshot('ordinary-page');
+
+  sourceBody = samplePdf('Navigation fixture');
+  await page.goto(new URL('/current.pdf', baseUrl).href);
+  await expect(popup.locator('#send-current')).toBeVisible();
+  await expect(popup.locator('#send-current')).toBeEnabled();
+  await page.goto(baseUrl);
+  await expect(popup.locator('#send-current')).toBeHidden();
+  expect(sourceRequests).toBe(2);
+  expect(uploads).toHaveLength(0);
 });
 
 test('opening the popup and saving settings require an explicit current PDF upload after errors', async () => {

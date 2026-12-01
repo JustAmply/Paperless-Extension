@@ -806,12 +806,15 @@ document.addEventListener('visibilitychange', () => {
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && 'settings' in changes) scheduleRefresh('state');
 });
-chrome.tabs.onUpdated.addListener((tabId, change) => {
+chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
   if (
     tabId !== currentTab?.id ||
     (change.url === undefined && change.status !== 'complete')
   )
     return;
+  const source = tabSource(tab);
+  if (source?.url !== activeSource?.url) currentPdf = undefined;
+  activeSource = source;
   nativePdf = undefined;
   scheduleRefresh('state');
 });
