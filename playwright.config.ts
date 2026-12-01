@@ -6,7 +6,7 @@ export default defineConfig({
   timeout: 30_000,
   expect: { timeout: 8_000 },
   fullyParallel: true,
-  workers: Math.min(4, availableParallelism()),
+  workers: Math.min(6, availableParallelism()),
   retries: 0,
   reporter: 'list',
   outputDir: 'test-results',
