@@ -9,7 +9,6 @@ import {
   forgetPdfViewers,
   listenForPdfViewers,
   liveCaptureState,
-  liveCaptures,
 } from './browser/pdf-viewer-lifecycle.js';
 import { configureNativePdfHandling } from './browser/native-fallback.js';
 import { listLocalPdfIds, deleteLocalPdf } from './browser/local-pdf.js';
@@ -255,9 +254,10 @@ async function handle(
         throw new UserError(message('restartUpload'));
       if ((await getJobs()).some(isActive))
         throw new UserError(message('waitForTransfer'));
+      const captures = await liveCaptureState();
       const { sources, skippedLocalTabs } = await windowPdfs(
         request.windowId,
-        await liveCaptures(),
+        captures.sources,
       );
       const localNotice = skippedLocalTabs ? message('localTabsSkipped') : '';
       if (!sources.length)
@@ -308,7 +308,7 @@ async function cleanViewerFiles(): Promise<void> {
   // Snapshot files before reading live records: every new writer registers
   // its document in IndexedDB before creating its private viewer file.
   const files = await listLocalPdfIds();
-  await liveCaptures();
+  await liveCaptureState();
   if (!files.length) return;
   const registered = new Set(
     (await capturedSources()).map((source) => source.documentId),
@@ -335,5 +335,5 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 
 chrome.tabs.onUpdated.addListener((tabId, change) => {
   // Chrome also reports a load for a #page or #zoom change.
-  if (change.status === 'complete') void liveCaptures(tabId);
+  if (change.status === 'complete') void liveCaptureState(tabId);
 });

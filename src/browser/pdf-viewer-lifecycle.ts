@@ -223,7 +223,3 @@ async function sweepCaptures(
 export function liveCaptureState(tabId?: number) {
   return withViewers((current) => sweepCaptures(current, tabId));
 }
-
-export async function liveCaptures(tabId?: number): Promise<SourceInfo[]> {
-  return (await liveCaptureState(tabId)).sources;
-}
