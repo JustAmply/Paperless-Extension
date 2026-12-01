@@ -214,10 +214,6 @@ async function writeCapture(
   });
 }
 
-export async function clearCapturedPdf(tabId?: number): Promise<void> {
-  await deleteCaptures(await capturedSources(tabId));
-}
-
 export async function capturedSources(
   tabId?: number,
   { includeShared = false } = {},

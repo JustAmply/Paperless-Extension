@@ -30,7 +30,14 @@ test('PDF header scanning stays within the supported first 1024 bytes', () => {
 });
 
 test('PDF size limit accepts the boundary and rejects larger files', async () => {
-  const file = new Blob(['%PDF-1.7', new Uint8Array(MAX_PDF_BYTES - 8)]);
+  const signature = '%PDF-1.7';
+  const chunk = new Blob([new Uint8Array(1024 ** 2)]);
+  const paddingSize = MAX_PDF_BYTES - signature.length;
+  const file = new Blob([
+    signature,
+    ...Array(Math.floor(paddingSize / chunk.size)).fill(chunk),
+    chunk.slice(0, paddingSize % chunk.size),
+  ]);
   assert.equal(file.size, MAX_PDF_BYTES);
   await validatePdf(file);
   await assert.rejects(validatePdf(new Blob([file, 'x'])), {

@@ -14,6 +14,7 @@ import path from 'node:path';
 
 const token = 'toolbar-fixture-token';
 const taskId = '12345678-1234-4567-89ab-123456789abc';
+const screenshots = path.resolve('artifacts/screenshots');
 
 // Toolbar popups are real CDP targets, but Playwright does not expose them as
 // Pages. Inspect their DOM using the public protocol without replacing it.
@@ -71,7 +72,7 @@ function samplePdf(padding = 0): Buffer {
 }
 
 for (const sourceType of ['get', 'post', 'single-use', 'blob'] as const) {
-  test(`the toolbar confirms upload of a ${sourceType} PDF without fetching it again or duplicating POSTs`, async ({}, testInfo) => {
+  test(`the toolbar confirms upload of a ${sourceType} PDF without fetching it again or duplicating POSTs`, async () => {
     test.setTimeout(60_000);
     const pdf = samplePdf();
     const expectedName =
@@ -209,20 +210,17 @@ for (const sourceType of ['get', 'post', 'single-use', 'blob'] as const) {
       let navigationUrl =
         sourceType === 'get' ? `${sourceUrl}#page=1&zoom=150` : sourceUrl;
       const extensionPath = path.resolve('dist');
-      context = await chromium.launchPersistentContext(
-        testInfo.outputPath('profile'),
-        {
-          channel: 'chromium',
-          ...browserLocale('de'),
-          headless: true,
-          args: [
-            '--lang=de',
-            `--disable-extensions-except=${extensionPath}`,
-            `--load-extension=${extensionPath}`,
-            '--enable-unsafe-extension-debugging',
-          ],
-        },
-      );
+      context = await chromium.launchPersistentContext('', {
+        channel: 'chromium',
+        ...browserLocale('de'),
+        headless: true,
+        args: [
+          '--lang=de',
+          `--disable-extensions-except=${extensionPath}`,
+          `--load-extension=${extensionPath}`,
+          '--enable-unsafe-extension-debugging',
+        ],
+      });
       const worker =
         context.serviceWorkers()[0] ??
         (await context.waitForEvent('serviceworker'));
@@ -292,6 +290,7 @@ for (const sourceType of ['get', 'post', 'single-use', 'blob'] as const) {
         chrome.permissions.remove({ origins: ['https://*/*', 'http://*/*'] }),
       );
       await setup.reload();
+      await expect(setup.locator('#settings-panel')).toBeVisible();
       await setup.getByLabel('Paperless-Adresse').fill(baseUrl);
       await setup.getByLabel('API-Token', { exact: true }).fill(token);
       await setup
@@ -385,11 +384,11 @@ for (const sourceType of ['get', 'post', 'single-use', 'blob'] as const) {
           ]);
           expect(saved.suggestedFilename()).toBe(expectedName);
           expect(await readFile((await saved.path())!)).toEqual(pdf);
+          await mkdir(screenshots, { recursive: true });
+          await page.screenshot({
+            path: path.join(screenshots, 'pdf-viewer.png'),
+          });
         } else await expect(page).toHaveURL(navigationUrl);
-        await mkdir(path.resolve('artifacts/screenshots'), { recursive: true });
-        await page.screenshot({
-          path: path.resolve('artifacts/screenshots/pdf-viewer.png'),
-        });
       }
       await page.bringToFront();
       const browserCdp = await context.browser()!.newBrowserCDPSession();
@@ -462,6 +461,16 @@ for (const sourceType of ['get', 'post', 'single-use', 'blob'] as const) {
       expect(sourceMethods).toEqual(
         sourceType === 'blob' ? [] : [sourceType === 'post' ? 'POST' : 'GET'],
       );
+      await expect
+        .poll(async () => {
+          const reply = await first.command('Runtime.evaluate', {
+            expression:
+              'Boolean(document.querySelector("#send-current:not([hidden]):enabled"))',
+            returnByValue: true,
+          });
+          return (reply['result'] as { value: boolean }).value;
+        })
+        .toBe(true);
       await first.command('Runtime.evaluate', {
         expression: 'document.querySelector("#send-current").click()',
       });
@@ -485,23 +494,23 @@ for (const sourceType of ['get', 'post', 'single-use', 'blob'] as const) {
       expect(
         sourceRequests.every((authorization) => authorization === undefined),
       ).toBe(true);
-      const layout = await first.command('Page.getLayoutMetrics');
-      const contentSize = layout['cssContentSize'] as {
-        x: number;
-        y: number;
-        width: number;
-        height: number;
-      };
-      const screenshot = await first.command('Page.captureScreenshot', {
-        captureBeyondViewport: true,
-        clip: { ...contentSize, scale: 1 },
-      });
-      const screenshots = path.resolve('artifacts/screenshots');
-      await mkdir(screenshots, { recursive: true });
-      await writeFile(
-        path.join(screenshots, 'toolbar-uploaded.png'),
-        Buffer.from(screenshot['data'] as string, 'base64'),
-      );
+      if (sourceType === 'blob') {
+        const layout = await first.command('Page.getLayoutMetrics');
+        const contentSize = layout['cssContentSize'] as {
+          x: number;
+          y: number;
+          width: number;
+          height: number;
+        };
+        const screenshot = await first.command('Page.captureScreenshot', {
+          captureBeyondViewport: true,
+          clip: { ...contentSize, scale: 1 },
+        });
+        await writeFile(
+          path.join(screenshots, 'toolbar-uploaded.png'),
+          Buffer.from(screenshot['data'] as string, 'base64'),
+        );
+      }
       await browserCdp.send('Target.closeTarget', { targetId: first.popupId });
       const second = await openAction();
       const stateResult = await second.command('Runtime.evaluate', {
@@ -587,7 +596,7 @@ for (const sourceType of ['get', 'post', 'single-use', 'blob'] as const) {
             const {
               capturePdf,
               capturedSources,
-              clearCapturedPdf,
+              deleteCaptures,
               finishPdfCapture,
             } = (await import(
               chrome.runtime.getURL('data/sources.js')
@@ -627,7 +636,7 @@ for (const sourceType of ['get', 'post', 'single-use', 'blob'] as const) {
             );
             const afterCurrent = await current();
             await capturePdf(next);
-            await clearCapturedPdf(tabId);
+            await deleteCaptures(await capturedSources(tabId));
             await finishPdfCapture(
               { ...next, fingerprint: 'new-content', file },
               next.fingerprint,
@@ -646,28 +655,32 @@ for (const sourceType of ['get', 'post', 'single-use', 'blob'] as const) {
           expect(result.afterClear).toBeUndefined();
         });
         // Fill the real cache without running 25 PDF viewer processes.
-        const ready = await cachePage.evaluate(async (url) => {
-          const { capturePdf, capturedSources, clearCapturedPdf } =
-            (await import(
-              chrome.runtime.getURL('data/sources.js')
-            )) as typeof import('../../src/data/sources.js');
-          const file = new Blob([new Uint8Array(5 * 1024 * 1024)]);
-          const createdAt = Date.now();
-          for (let index = 1; index <= 25; index++)
-            await capturePdf({
-              tabId: -index,
-              url,
-              name: 'Cache fixture.pdf',
-              fingerprint: `fixture-${index}`,
-              createdAt: createdAt + index,
-              file,
+        const ready = await cachePage.evaluate(
+          async ({ url, bytes }) => {
+            const { capturePdf, capturedSources, deleteCaptures } =
+              (await import(
+                chrome.runtime.getURL('data/sources.js')
+              )) as typeof import('../../src/data/sources.js');
+            const file = new Blob([new Uint8Array(bytes)], {
+              type: 'application/pdf',
             });
-          const sources = await capturedSources();
-          for (const source of sources)
-            if (source.tabId < 0) await clearCapturedPdf(source.tabId);
-          return sources.filter((source) => source.availability === 'ready')
-            .length;
-        }, sourceUrl);
+            const createdAt = Date.now();
+            for (let index = 1; index <= 25; index++)
+              await capturePdf({
+                tabId: -index,
+                url,
+                name: 'Cache fixture.pdf',
+                fingerprint: `fixture-${index}`,
+                createdAt: createdAt + index,
+                file,
+              });
+            const sources = await capturedSources();
+            await deleteCaptures(sources.filter((source) => source.tabId < 0));
+            return sources.filter((source) => source.availability === 'ready')
+              .length;
+          },
+          { url: sourceUrl, bytes: [...pdf] },
+        );
         await cachePage.close();
         expect(ready).toBe(25);
         expect(await sourceCache()).toEqual([

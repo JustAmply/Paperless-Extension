@@ -88,7 +88,7 @@ for (const version of [2, 3, 4, 5]) {
         };
         request.onerror = () => reject(request.error);
       });
-      const { capturedSources, clearCapturedPdf, getCapturedFile } =
+      const { capturedSources, deleteCaptures, getCapturedFile } =
         (await import(
           `${location.origin}/data/sources.js`
         )) as typeof import('../../src/data/sources.js');
@@ -111,7 +111,7 @@ for (const version of [2, 3, 4, 5]) {
       await enqueue(capture, 'https://paperless.invalid/');
       const [job] = await getJobs();
       if (!job) throw new Error('Missing staged job');
-      await clearCapturedPdf(source.tabId);
+      await deleteCaptures(await capturedSources(source.tabId));
       return {
         source: capture,
         saved: await saved?.file.text(),
@@ -150,7 +150,7 @@ test('staged captures retain their exact bytes until the last owner releases the
   page,
 }) => {
   const result = await page.evaluate(async () => {
-    const { capturePdf, capturedSources, clearCapturedPdf, getCapturedFile } =
+    const { capturePdf, capturedSources, deleteCaptures, getCapturedFile } =
       (await import(
         `${location.origin}/data/sources.js`
       )) as typeof import('../../src/data/sources.js');
@@ -202,7 +202,7 @@ test('staged captures retain their exact bytes until the last owner releases the
     if (!newJob) throw new Error('Missing new job');
     await finishJob({ ...newJob, status: 'accepted' });
     const saved = await (await getCapturedFile(capture))?.file.text();
-    await clearCapturedPdf(source.tabId);
+    await deleteCaptures(await capturedSources(source.tabId));
     return {
       copied,
       references,

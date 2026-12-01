@@ -4,20 +4,17 @@ import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import path from 'node:path';
 
-test('the original invoice opens directly in the native viewer with PDF controls and keyboard navigation', async ({}, testInfo) => {
+test('the original invoice opens directly in the native viewer with PDF controls and keyboard navigation', async () => {
   const extension = path.resolve('dist');
-  const context = await chromium.launchPersistentContext(
-    testInfo.outputPath('profile'),
-    {
-      channel: 'chromium',
-      ...browserLocale('de'),
-      args: [
-        '--lang=de',
-        `--disable-extensions-except=${extension}`,
-        `--load-extension=${extension}`,
-      ],
-    },
-  );
+  const context = await chromium.launchPersistentContext('', {
+    channel: 'chromium',
+    ...browserLocale('de'),
+    args: [
+      '--lang=de',
+      `--disable-extensions-except=${extension}`,
+      `--load-extension=${extension}`,
+    ],
+  });
   const portal = context.pages()[0]!;
   await portal.setContent(
     '<p style="break-after:page">First invoice page</p><p>Second invoice page</p>',
