@@ -1006,7 +1006,7 @@ clockTest(
     );
     await screenshot('import-success');
     await popup.locator('.document-link').focus();
-    await popup.clock.fastForward(60_000);
+    await popup.clock.fastForward(9_000);
     await expect(popup.locator('.document-link')).toBeFocused();
     await popup.keyboard.press('Shift+Tab');
     await expect(popup.locator('#job-list li')).toHaveCount(0);
@@ -1032,6 +1032,9 @@ clockTest(
     await duration.selectOption('30');
     await expect(duration).toBeEnabled();
     await settings.click();
+    await expect(result).toBeVisible();
+    await popup.mouse.move(0, 0);
+    await popup.clock.fastForward(60_000);
     await expect(result).toHaveCount(0);
     expect(uploads).toHaveLength(1);
     expect(taskRequests).toBe(1);
