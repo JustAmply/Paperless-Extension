@@ -15,7 +15,7 @@
     "format:fix": "prettier --write .",
     "test": "node --test tests/unit/*.test.mjs",
     "test:e2e": "playwright test",
-    "check": "npm run format && npm run build && npm test && npm run test:e2e",
+    "check": "node --run format && node --run build && node --run test && node --run test:e2e --",
     "package": "npm run build && node scripts/package.mjs"
   },
   "devDependencies": {
