@@ -415,7 +415,7 @@ test.afterEach(async () => {
   await closed;
 });
 
-test('setup and file chooser upload work when the public API root redirects to Swagger', async () => {
+test('setup and file upload keep the token out of job state, sync storage and web pages', async () => {
   await screenshot('setup');
   await connect();
   await screenshot('ready');
@@ -471,6 +471,58 @@ test('setup and file chooser upload work when the public API root redirects to S
     popup.locator('#job-list [data-status="accepted"]'),
   ).toBeVisible();
   expect(uploads).toHaveLength(1);
+
+  const { state, offscreenOnly, local, sync } = await popup.evaluate(
+    async () => ({
+      state: await chrome.runtime.sendMessage({
+        target: 'background',
+        type: 'state',
+      }),
+      offscreenOnly: await chrome.runtime.sendMessage({
+        target: 'background',
+        type: 'settings',
+      }),
+      local: await chrome.storage.local.get('settings'),
+      sync: await chrome.storage.sync.get(null),
+    }),
+  );
+  expect(state).toMatchObject({
+    ok: true,
+    state: {
+      settings: { url: baseUrl, configured: true },
+      jobs: [{ name: 'Rechnung März.pdf', status: 'accepted' }],
+    },
+  });
+  expect(JSON.stringify(state)).not.toContain(token);
+  expect(offscreenOnly).toMatchObject({ ok: false });
+  expect(offscreenOnly).not.toHaveProperty('settings');
+  expect(local).toEqual({ settings: { url: baseUrl, token } });
+  expect(sync).toEqual({});
+
+  const webPage = await context.newPage();
+  await webPage.goto(baseUrl);
+  const access = await popup.evaluate(async (url) => {
+    const [tab] = await chrome.tabs.query({ url });
+    if (tab?.id === undefined) throw new Error('Missing fixture tab');
+    const [injected] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: async () => {
+        let canReadSettings = false;
+        try {
+          const stored = await chrome.storage.local.get('settings');
+          canReadSettings = Boolean(stored.settings);
+        } catch {
+          // Trusted-only storage may hide the API or reject the request.
+        }
+        return { extensionId: chrome.runtime.id, canReadSettings };
+      },
+    });
+    return injected?.result;
+  }, baseUrl);
+  expect(access).toEqual({
+    extensionId: new URL(popupUrl).hostname,
+    canReadSettings: false,
+  });
 });
 
 clockTest(
