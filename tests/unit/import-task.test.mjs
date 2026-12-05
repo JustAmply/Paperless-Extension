@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { checkImport } from '../../dist/services/import-task.js';
+import { hasImportWork, nextImportCheck } from '../../dist/shared/job-state.js';
 
 const settings = {
   url: 'https://fixture.invalid/paperless/',
@@ -133,4 +134,33 @@ test('network, HTTP, and invalid JSON errors leave upload acceptance untouched',
     throw new TypeError('Failed to fetch');
   });
   assert.equal((await checkImport(settings, taskId)).status, 'unavailable');
+});
+
+test('retryable HTTP responses use the saved check time and acceptance deadline after reload', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch');
+  const acceptedAt = Date.UTC(2026, 0, 1);
+  const firstCheck = acceptedAt + 5_000;
+  const deadline = acceptedAt + 120_000;
+
+  for (const [status, checkedAt, nextCheck] of [
+    [429, firstCheck, firstCheck + 15_000],
+    [503, deadline - 1_000, deadline],
+  ]) {
+    fetch.mock.mockImplementation(async () => new Response(null, { status }));
+    const result = await checkImport(settings, taskId);
+    const job = {
+      status: 'accepted',
+      completedAt: acceptedAt,
+      importTask: {
+        taskId,
+        serverUrl: settings.url,
+        startedAt: acceptedAt,
+        checkedAt,
+        result,
+      },
+    };
+    const restored = JSON.parse(JSON.stringify(job));
+    assert.equal(hasImportWork(restored), true, `HTTP ${status}`);
+    assert.equal(nextImportCheck(restored), nextCheck, `HTTP ${status}`);
+  }
 });
