@@ -59,4 +59,4 @@ npm run package
 
 Download the unpacked build and ZIP from the [verification workflow](https://github.com/JustAmply/Paperless-Extension/actions/workflows/ci.yml). Store operators can follow the [release runbook](docs/RELEASING.md).
 
-See the [browser and upload constraints](docs/ARCHITECTURE.md) for integration details. This is an independent extension distributed under GPL-3.0-only. The official Paperless artwork is credited in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+This is an independent extension distributed under GPL-3.0-only. The official Paperless artwork is credited in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
