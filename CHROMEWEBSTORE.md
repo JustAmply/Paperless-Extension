@@ -52,7 +52,7 @@ All executable code is packaged with the extension. No remotely hosted code is u
 
 ## Privacy and data use
 
-The extension handles authentication information, website content, and PDF source URLs. Do not describe it as processing no user data merely because there is no developer-operated backend.
+The extension handles authentication information, website content, and PDF source URLs.
 
 - The Paperless API token is stored in local extension settings and sent only to the configured Paperless API.
 - Selected PDF bytes and filenames are sent to that server when the user requests an upload. Documents can contain personal or sensitive information chosen by the user.
@@ -70,7 +70,6 @@ Policy source: [docs/PRIVACY_POLICY.md](docs/PRIVACY_POLICY.md). Public policy U
 - Existing linked service account: `chrome-extension-publisher@chrome-extensions-470306.iam.gserviceaccount.com`.
 - Homepage and corresponding source: https://github.com/JustAmply/Paperless-Extension
 - Support: https://github.com/JustAmply/Paperless-Extension/issues
-- Reuse an existing linked publisher service account when present. Google currently permits only one service account per publisher.
 
 ## Version history
 

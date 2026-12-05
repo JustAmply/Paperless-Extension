@@ -2,7 +2,7 @@
 
 A small, unofficial Chrome extension that sends PDFs directly to your own Paperless-ngx server. Configure your server address and API token once in the popup. While a PDF is open, click the pinned extension icon and then **Upload current PDF** to send it. Opening the popup or saving settings never starts a new upload. The same popup accepts PDF files through drag and drop or the file picker, and can send all PDF tabs in the current window.
 
-There are no document-management features, tracking services, accounts, or runtime dependencies.
+There are no document-management features, tracking services, or accounts.
 
 The extension follows Chrome’s display language. It supports German, English, French, Spanish, Italian, Dutch, Polish, Brazilian Portuguese, Swedish, and Japanese. English is the fallback for other languages.
 
@@ -23,17 +23,17 @@ For a PDF embedded in a portal, the browser's print command can target the surro
 
 File URLs additionally need the permission offered in the popup and Chrome's **Allow access to file URLs** switch in the extension details. Granting access enables the upload button; uploading still requires a separate click. Drag and drop and the file picker work without file-URL access.
 
-Choose **Upload all PDF tabs** to send PDFs open in the current browser window in one step. There is no selection dialog. Chrome's optional access to all HTTP and HTTPS websites is requested once during setup, or on the first window upload for an existing setup. Granted access is reused; it can be revoked in Chrome's extension settings. Ordinary HTML pages are inspected for document type without downloading them again, and other windows are excluded. Captured documents with the same URL and SHA-256 fingerprint are sent once. Confirmed and unconfirmed results are preserved when repeating the action; a different PDF returned from the same POST endpoint remains a separate document.
+Choose **Upload all PDF tabs** to send PDFs open in the current browser window in one step. Chrome requests website access during setup or on the first window upload for an existing setup. You can revoke it in Chrome's extension settings. Repeating the action preserves confirmed and unconfirmed results. A different PDF from the same address remains eligible.
 
-Uploads continue after the popup closes, while Chrome is running. Reopening the popup shows outstanding results from the latest batch; the current-tab button stays disabled for a matching confirmed or unconfirmed upload. A failed upload requires an explicit retry. New file selections and single-tab uploads replace the previous batch's status; the window action retains matching confirmed or unconfirmed results. Local selections may total up to 512 MiB with no separate file count limit; the window action includes every detected PDF tab. Each uploaded file may be up to 50 MiB. Files are sent sequentially.
+Uploads continue after the popup closes while Chrome is running. Reopen it to see the latest batch. The current-tab button stays disabled for a matching confirmed or unconfirmed upload. You can retry failed uploads manually. Each file may be up to 50 MiB, and a local selection may total up to 512 MiB.
 
-The local capture cache holds up to 25 PDFs and 512 MiB in total. Older files are evicted when either limit is reached; navigation, tab closure, and browser startup also clear captured data. If a captured PDF is no longer available, the extension asks you to save it from the viewer and select or drop it into the popup, rather than replaying its original request. PDFs above the upload limit can still be viewed. For a direct browser-generated Blob or a direct file beyond Chrome's 100 MiB handoff buffer, the extension opens a named local copy in a new native viewer tab and keeps the source tab available. For a large embedded file, **Open PDF in Chrome** opens the received file separately. Files already staged for upload remain available independently of the capture cache.
+If a captured PDF is no longer available, save it from the viewer and select or drop it into the popup. PDFs above the upload limit can still be viewed. Browser-generated or large PDFs may open in a separate native viewer tab. For a large embedded file, choose **Open PDF in Chrome** to open it separately.
 
 **Sent to Paperless** means the API accepted the PDF for processing. Paperless still performs its import, OCR, duplicate checks, and workflows. If confirmation is lost, check Paperless before manually sending again; the extension never automatically repeats an upload POST.
 
-Paperless import status is checked automatically after upload, including while the popup is closed. The first pending response gets an early follow-up after half a second. If it is still pending, checks continue about every five seconds. Temporary network or server errors and tasks that are not yet visible retry every 15 seconds. Automatic checks run for a bounded period of about two minutes. These are status GETs only, never repeated uploads. The result distinguishes processing, successful import, duplicate, import failure, and unavailable status. Successes and duplicates link to the document and disappear after eight seconds by default, unless the row is hovered or focused. Under **Settings → Display**, choose 8, 15 or 30 seconds, or disable automatic dismissal. Pending imports, failures, and uncertain outcomes stay visible. Hiding a result does not remove the accepted record used to prevent accidental duplicate uploads. Task permissions may be required in addition to upload permission; tasks belonging to another configured server are not queried.
+Paperless import status is checked automatically for about two minutes after acceptance, including while the popup is closed. Successes and duplicates link to the document. Choose how long to show them under **Settings → Display**. Pending imports, failures, and uncertain outcomes stay visible. If import status is unavailable, you may need additional Paperless task permissions. **Check import status again** requests the status of the existing upload.
 
-Source errors (including expired links returning HTTP 404/410) describe the recovery path: save the open PDF from its viewer, then select or drop that file into the popup. **Dismiss messages** hides completed imports, removes failed and skipped entries from the latest batch, and clears transient notices. Pending imports and unconfirmed uploads stay visible. Dismissal updates the toolbar badge without retrying a request, removing an active job, or clearing confirmed/unconfirmed upload protection. A non-PDF response stays visible instead of silently disabling the current-tab action. Each transfer row shows one status; the list disappears when no visible results remain.
+**Dismiss messages** clears completed imports, failed and skipped entries, and transient notices. Pending imports and unconfirmed uploads stay visible. Duplicate prevention continues after dismissal.
 
 ## Browser limitations
 
@@ -48,7 +48,7 @@ Source errors (including expired links returning HTTP 404/410) describe the reco
 
 ## Development
 
-Node.js 24 or newer is required. Only four direct development dependencies are used: TypeScript, Chrome API types, Prettier, and Playwright. Native ES modules run unchanged in Chrome; TypeScript is the only compiler.
+Use the Node.js version in [.nvmrc](.nvmrc).
 
 ```sh
 npm ci
@@ -57,8 +57,6 @@ npm run check
 npm run package
 ```
 
-`npm run build` type-checks and produces a fresh `dist/`. `npm test` runs Node unit tests against that build. `npm run test:e2e` loads the actual distribution in temporary Chromium profiles and exercises the popup, API requests, file transfer, response capture, window-scoped PDF detection, and popup-close lifecycle against a local fixture server. Each upload test gets a fresh extension installation and fixture server. Tests with a virtual clock use a dedicated browser profile. Browser evidence is written to `artifacts/screenshots/`. `npm run package` creates `artifacts/paperless-upload-0.5.0.zip` with `manifest.json` at its root. Windows uses .NET's ZIP implementation through PowerShell; Linux/macOS use `zip`.
+Download the unpacked build and ZIP from the [verification workflow](https://github.com/JustAmply/Paperless-Extension/actions/workflows/ci.yml). Store operators can follow the [release runbook](docs/RELEASING.md).
 
-GitHub Actions runs formatting, strict compilation, unit tests, browser tests, and packaging on pushes and pull requests. It uploads the unpacked extension, ZIP, and browser test evidence as workflow artifacts. Action revisions and npm dependencies are pinned; Dependabot proposes updates. A separate manual **Publish to Chrome Web Store** workflow uploads a tested ZIP as a draft or submits it for review using a short-lived service-account token. See [release setup and instructions](docs/RELEASING.md) and [store listing metadata](CHROMEWEBSTORE.md). Ordinary CI needs no store credentials.
-
-See [the architecture](docs/ARCHITECTURE.md) for component responsibilities, lifecycle, and security decisions. This project is distributed under GPL-3.0-only; the official Paperless artwork is credited in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). It is not an official Paperless-ngx product.
+See the [browser and upload constraints](docs/ARCHITECTURE.md) for integration details. This is an independent extension distributed under GPL-3.0-only. The official Paperless artwork is credited in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -1,6 +1,6 @@
 # Chrome Web Store releases
 
-The existing **Verify and package** workflow checks every push and pull request. **Publish to Chrome Web Store** is a separate, manually dispatched workflow on `main`. It checks the requested version, runs `npm run check`, packages the extension, and preserves the exact ZIP as a workflow artifact. A separate publishing job obtains a short-lived Google service-account token through GitHub OIDC and uploads that artifact. No service-account key or OAuth refresh token is stored in GitHub.
+Use the [Chrome Web Store release workflow](../.github/workflows/publish.yml) to upload a draft or to submit a version for review.
 
 ## One-time setup
 
@@ -21,16 +21,20 @@ These are identifiers, not secrets. The workflow requests only the `https://www.
 
 ## Release an update
 
-1. Update `package.json`, `package-lock.json`, and `manifest.json` together to a version newer than the store's last upload. Update the listing/version history when needed. Commit and push the intended release to `main`.
+1. Choose a version newer than the store's last upload. Set it in `package.json`, `package-lock.json`, and `manifest.json`. Update the listing and version history when needed. Commit and push the intended release to `main`.
 2. In GitHub Actions, select **Publish to Chrome Web Store → Run workflow**, choose `main`, and enter the exact manifest version.
 3. Select `upload` to save a draft without requesting publication, or `publish` to upload and submit for review with automatic publication after approval. Approve the deployment environment if configured.
 4. Read the workflow summary and verify the revision in the Developer Dashboard. `PENDING_REVIEW` means submitted, not publicly available. Visibility is inherited from the store item; a visibility change must first be published through the dashboard.
 
-The workflow never runs on a push or tag, never skips review, and stops on store validation warnings. It polls asynchronous package processing for up to five minutes. Upload and publish POSTs are never retried automatically. After any uncertain network response or failed run, inspect the Dashboard before rerunning; the store might already have accepted the package. A draft uploaded successfully can be submitted directly in the Dashboard without uploading the same version again.
+After an uncertain network response or failed run, inspect the Dashboard before rerunning. The store might already have accepted the package. Submit an existing draft directly in the Dashboard.
 
 ## Localized store materials
 
-Run `npm run build` followed by `node scripts/store-assets.mjs` with Playwright Chromium installed. For every packaged locale, the generator opens a synthetic invoice in an isolated browser profile, uploads it to a local fixture, waits for import success and captures the actual popup. It renders one 1280 × 800 store screenshot per language under `store/graphics/<locale>/` and one global 440 × 280 promotional tile. The translated headlines and sample filenames are in [store/screenshot-copy.json](../store/screenshot-copy.json).
+With Playwright Chromium installed, regenerate media with the translated [screenshot copy](../store/screenshot-copy.json).
+
+```sh
+npm run build && node scripts/store-assets.mjs
+```
 
 When the release changes listing text or graphics:
 
