@@ -628,6 +628,51 @@ clockTest(
         (row) => row === document.querySelector('[data-job-id="untouched"]'),
       ),
     ).toBe(true);
+
+    await popup.clock.pauseAt(
+      new Date((await popup.evaluate(() => Date.now())) + 1_000),
+    );
+    const updatedIds = ['fixture', 'untouched'];
+    await popup.evaluate(async (ids) => {
+      const { DATA_CHANGES_CHANNEL } = (await import(
+        chrome.runtime.getURL('data/changes.js')
+      )) as typeof import('../../src/data/changes.js');
+      const changes = new BroadcastChannel(DATA_CHANGES_CHANNEL);
+      const pending = new Set(ids);
+      changes.onmessage = ({ data }) => {
+        if (!pending.delete(data?.jobId) || pending.size) return;
+        document.body.dataset.batchArrived = 'true';
+        changes.close();
+      };
+    }, updatedIds);
+    await writer.evaluate(async (ids) => {
+      const { getJobs, putJob } = (await import(
+        chrome.runtime.getURL('data/jobs.js')
+      )) as typeof import('../../src/data/jobs.js');
+      const changedJobs = (await getJobs()).filter(({ id }) =>
+        ids.includes(id),
+      );
+      await Promise.all(
+        changedJobs.map((job) =>
+          putJob({ ...job, name: `Updated ${job.name}` }),
+        ),
+      );
+    }, updatedIds);
+    await expect(popup.locator('body')).toHaveAttribute(
+      'data-batch-arrived',
+      'true',
+    );
+    await popup.clock.runFor(100);
+    await expect(popup.locator('[data-job-id="fixture"]')).toContainText(
+      'Updated Committed.pdf',
+    );
+    await expect(popup.locator('[data-job-id="untouched"]')).toContainText(
+      'Updated Untouched.pdf',
+    );
+    await expect(popup.locator('body')).toHaveAttribute(
+      'data-job-list-reads',
+      '0',
+    );
     expect(uploads).toHaveLength(0);
   },
 );
