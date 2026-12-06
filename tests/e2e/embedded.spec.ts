@@ -1,5 +1,5 @@
 import { browserLocale } from './locale.js';
-import { samplePdf } from './pdf-fixture.js';
+import { samplePdf, waitForNativePdfViewer } from './pdf-fixture.js';
 import { chromium, expect, test } from '@playwright/test';
 import { createServer } from 'node:http';
 import path from 'node:path';
@@ -128,19 +128,7 @@ test('uploads the visible invoice in a portal frame and a blank blob viewer with
     await setup.close();
 
     await portal.goto(new URL('portal', base).href);
-    await expect
-      .poll(() =>
-        portal
-          .frames()
-          .some((frame) =>
-            frame
-              .url()
-              .startsWith(
-                'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/',
-              ),
-          ),
-      )
-      .toBe(true);
+    await waitForNativePdfViewer(portal);
     await portal.evaluate(() => {
       document.body.tabIndex = -1;
       document.body.focus();
@@ -222,6 +210,8 @@ test('uploads the visible invoice in a portal frame and a blank blob viewer with
     expect(
       await resumed?.evaluate(() => performance.timeOrigin),
     ).toBeGreaterThan(startedAt);
+    // The popup has recorded the active PDF tab. Foreground it for Playwright's click checks.
+    await popup.bringToFront();
     await portal.locator('iframe').evaluate((frame) => {
       frame.style.opacity = '0';
     });
@@ -259,27 +249,20 @@ test('uploads the visible invoice in a portal frame and a blank blob viewer with
       await hidden.bringToFront();
       await popup.reload();
       await expect(popup.locator('#settings-panel')).toBeVisible();
+      await popup.bringToFront();
       const opening = context.waitForEvent('page');
       await popup
         .getByRole('button', { name: 'Im eigenen PDF-Tab öffnen' })
         .click();
       const detached = await opening;
       await detached.waitForURL(/^filesystem:chrome-extension:/);
-      const native = () =>
-        detached
-          .mainFrame()
-          .childFrames()
-          .find((frame) =>
-            frame
-              .url()
-              .startsWith(
-                'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/',
-              ),
-          );
-      await expect.poll(() => Boolean(native())).toBe(true);
-      await expect(native()!.locator('#pagelength')).toHaveText('1');
+      const native = await waitForNativePdfViewer(
+        detached,
+        detached.mainFrame(),
+      );
+      await expect(native.locator('#pagelength')).toHaveText('1');
       await expect(
-        native()!.getByRole('button', { name: 'Drucken' }),
+        native.getByRole('button', { name: 'Drucken' }),
       ).toBeEnabled();
       expect(uploads).toHaveLength(3);
       await hidden.close();
@@ -292,6 +275,7 @@ test('uploads the visible invoice in a portal frame and a blank blob viewer with
       await popup.reload();
       await expect(popup.locator('#open-original')).toBeHidden();
       await expect(popup.locator('#send-current')).toBeEnabled();
+      await popup.bringToFront();
       await popup.locator('#send-current').click();
       await expect.poll(() => uploads.length).toBe(4);
       expect(uploads[3]).toEqual(invoice);

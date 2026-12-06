@@ -1,4 +1,5 @@
 import { browserLocale } from './locale.js';
+import { waitForNativePdfViewer } from './pdf-fixture.js';
 import { chromium, expect, test } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -52,17 +53,7 @@ test('the original invoice opens directly in the native viewer with PDF controls
       portal.waitForEvent('popup'),
       portal.getByRole('link', { name: 'Rechnung' }).click(),
     ]);
-    const nativeViewer = () =>
-      invoice
-        .mainFrame()
-        .childFrames()
-        .find((frame) =>
-          frame
-            .url()
-            .startsWith('chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/'),
-        );
-    await expect.poll(() => Boolean(nativeViewer())).toBe(true);
-    const viewer = nativeViewer()!;
+    const viewer = await waitForNativePdfViewer(invoice, invoice.mainFrame());
     await expect(viewer.locator('#pagelength')).toHaveText('2');
     await expect(viewer.getByRole('button', { name: 'Drucken' })).toBeEnabled();
     const content = viewer

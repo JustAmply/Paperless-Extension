@@ -1,4 +1,17 @@
+import type { Frame, Page } from '@playwright/test';
 import { Readable } from 'node:stream';
+
+export async function waitForNativePdfViewer(page: Page, parent?: Frame) {
+  const isViewer = (frame: Frame) =>
+    frame
+      .url()
+      .startsWith('chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/') &&
+    (!parent || frame.parentFrame() === parent);
+  return (
+    page.frames().find(isViewer) ??
+    page.waitForEvent('framenavigated', { predicate: isViewer, timeout: 8_000 })
+  );
+}
 
 function pdfParts(padding: number, label = '') {
   const objects = [

@@ -1,5 +1,5 @@
 import { browserLocale } from './locale.js';
-import { samplePdf } from './pdf-fixture.js';
+import { samplePdf, waitForNativePdfViewer } from './pdf-fixture.js';
 import { chromium, expect, test, type BrowserContext } from '@playwright/test';
 import { createServer, type Server } from 'node:http';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -199,21 +199,9 @@ test('window upload finds PDFs, skips inaccessible local tabs and other windows,
     await writeFile(localPath, '<!doctype html><title>Local HTML tab</title>');
     const local = await context.newPage();
     await local.goto(pathToFileURL(localPath).href);
-    for (const page of [first, second, duplicate]) {
-      await expect
-        .poll(() =>
-          page
-            .frames()
-            .some((frame) =>
-              frame
-                .url()
-                .startsWith(
-                  'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/',
-                ),
-            ),
-        )
-        .toBe(true);
-    }
+    await Promise.all(
+      [first, second, duplicate].map((page) => waitForNativePdfViewer(page)),
+    );
     await second.evaluate(() => {
       location.hash = 'page=1';
     });
@@ -260,12 +248,12 @@ test('window upload finds PDFs, skips inaccessible local tabs and other windows,
     await expect(popup.locator('#send-current')).toBeVisible();
     await expect(popup.locator('#current-status')).toBeHidden();
     expect(uploads).toHaveLength(0);
+    await popup.bringToFront();
     await popup.locator('#send-current').click();
     await expect(
       popup.locator('#job-list [data-status="accepted"]'),
     ).toContainText('First.pdf');
     await expect.poll(() => uploads.length).toBe(1);
-    await popup.bringToFront();
     const htmlRequests = sourceRequests.filter(
       (request) => request.url === '/ordinary',
     ).length;
@@ -336,19 +324,7 @@ test('window upload finds PDFs, skips inaccessible local tabs and other windows,
     );
     const unconfirmed = await unconfirmedEvent;
     await unconfirmed.waitForURL(unconfirmedUrl);
-    await expect
-      .poll(() =>
-        unconfirmed
-          .frames()
-          .some((frame) =>
-            frame
-              .url()
-              .startsWith(
-                'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/',
-              ),
-          ),
-      )
-      .toBe(true);
+    await waitForNativePdfViewer(unconfirmed);
     await popup.locator('#send-window').click();
     await expect(
       popup.locator('#job-list [data-status="uncertain"]'),

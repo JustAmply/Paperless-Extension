@@ -755,7 +755,19 @@ test('a saved token can only be reused at the same normalized Paperless address'
   expect(replacementProfileRequests).toBe(1);
 });
 
-async function useCurrentPdf(): Promise<void> {
+async function reloadPdfPopup(source: Page): Promise<void> {
+  // Capture the active source first, then interact in a foreground tab so Chrome
+  // can paint the popup without throttling the test's UI actions.
+  await source.bringToFront();
+  await popup.reload();
+  await expect(popup.locator('#send-current')).toHaveJSProperty(
+    'hidden',
+    false,
+  );
+  await popup.bringToFront();
+}
+
+async function useCurrentPdf(): Promise<Page> {
   const url = new URL('/current.pdf', baseUrl).href;
   const source = await context.newPage();
   // Keep the address real for tab events without using up the source GET.
@@ -763,13 +775,13 @@ async function useCurrentPdf(): Promise<void> {
     route.fulfill({ contentType: 'text/html' }),
   );
   await source.goto(url);
-  await source.bringToFront();
   await popup.addInitScript((url) => {
     chrome.scripting.executeScript = async () => [
       { frameId: 0, result: { type: 'application/pdf', url } },
     ];
   }, url);
-  await popup.reload();
+  await reloadPdfPopup(source);
+  return source;
 }
 
 test('the open popup follows PDF and HTML navigation in the same tab', async () => {
@@ -813,7 +825,7 @@ test('the open popup follows PDF and HTML navigation in the same tab', async () 
 });
 
 test('opening the popup and saving settings require an explicit current PDF upload after errors', async () => {
-  await useCurrentPdf();
+  const source = await useCurrentPdf();
   await connect();
   const send = popup.locator('#send-current');
   await expect(send).toBeEnabled();
@@ -821,7 +833,7 @@ test('opening the popup and saving settings require an explicit current PDF uplo
   await expect(popup.locator('#current-status')).toBeHidden();
   expect(sourceRequests).toBe(0);
   expect(uploads).toHaveLength(0);
-  await popup.reload();
+  await reloadPdfPopup(source);
   await expect(send).toBeEnabled();
   expect(sourceRequests).toBe(0);
   expect(uploads).toHaveLength(0);
@@ -831,7 +843,7 @@ test('opening the popup and saving settings require an explicit current PDF uplo
   const failed = popup.locator('#job-list [data-status="failed"]');
   await expect(failed).toContainText('API-Token ist ungültig');
   await expect(send).toBeEnabled();
-  await popup.reload();
+  await reloadPdfPopup(source);
   await expect(send).toBeEnabled();
   await expect(failed).toBeVisible();
   expect(sourceRequests).toBe(1);
@@ -853,7 +865,7 @@ test('opening the popup and saving settings require an explicit current PDF uplo
     popup.locator('#job-list [data-status="accepted"]'),
   ).toBeVisible();
   await expect(send).toBeDisabled();
-  await popup.reload();
+  await reloadPdfPopup(source);
   await expect(
     popup.locator('#job-list [data-status="accepted"]'),
   ).toBeVisible();
@@ -863,19 +875,19 @@ test('opening the popup and saving settings require an explicit current PDF uplo
 });
 
 test('a source 404 can be dismissed permanently without retrying or uploading', async () => {
-  await useCurrentPdf();
+  const source = await useCurrentPdf();
   await connect();
   sourceStatus = 404;
   await popup.locator('#send-current').click();
   await expect(popup.locator('#job-list [data-status="failed"]')).toContainText(
     'HTTP 404',
   );
-  await popup.reload();
+  await reloadPdfPopup(source);
   await expect(popup.locator('#job-list')).toContainText('HTTP 404');
   await screenshot('source-error');
   await popup.getByRole('button', { name: 'Meldungen schließen' }).click();
   await expect(popup.locator('#job-list li')).toHaveCount(0);
-  await popup.reload();
+  await reloadPdfPopup(source);
   await expect(popup.locator('#dismiss-results')).toBeHidden();
   await expect(popup.locator('#job-list li')).toHaveCount(0);
   const worker = context.serviceWorkers()[0]!;
@@ -890,7 +902,7 @@ test('a source 404 can be dismissed permanently without retrying or uploading', 
 });
 
 test('an uncertain current PDF stays locked after an invalid selection and a valid drop stays uploadable', async () => {
-  await useCurrentPdf();
+  const source = await useCurrentPdf();
   await connect();
   status = 502;
   await popup.locator('#send-current').click();
@@ -899,7 +911,7 @@ test('an uncertain current PDF stays locked after an invalid selection and a val
   ).toContainText('Prüfe zuerst den Paperless-Posteingang');
   const send = popup.locator('#send-current');
   await expect(send).toBeDisabled();
-  await popup.reload();
+  await reloadPdfPopup(source);
   await expect(
     popup.locator('#job-list [data-status="uncertain"]'),
   ).toBeVisible();
@@ -1092,7 +1104,7 @@ clockTest(
   'import visibility follows the saved display duration and never resends the PDF',
   async () => {
     await popup.clock.install();
-    await useCurrentPdf();
+    const source = await useCurrentPdf();
     await connect();
     const result = popup.locator('[data-import-status="success"]');
     const settings = popup.getByRole('button', { name: 'Einstellungen' });
@@ -1110,7 +1122,7 @@ clockTest(
     await popup.keyboard.press('Shift+Tab');
     await expect(popup.locator('#job-list li')).toHaveCount(0);
     await expect(popup.locator('#batch-summary')).toBeHidden();
-    await popup.reload();
+    await reloadPdfPopup(source);
     await expect(popup.locator('#job-list li')).toHaveCount(0);
     await expect(popup.locator('#send-current')).toBeDisabled();
     await expect(popup.locator('#send-current')).toHaveText(
@@ -1123,7 +1135,7 @@ clockTest(
     await expect(duration).toBeEnabled();
     await settings.click();
     await expect(result).toBeVisible();
-    await popup.reload();
+    await reloadPdfPopup(source);
     await expect(result).toBeVisible();
     await settings.click();
     await expect(duration).toHaveValue('0');
@@ -1184,7 +1196,7 @@ test('settings fit without scrolling or shifting when connection feedback is vis
 
 for (const duplicate of [false, true]) {
   test(`automatic import ${duplicate ? 'duplicate' : 'failure'} results remain separate from upload acceptance`, async () => {
-    await useCurrentPdf();
+    const source = await useCurrentPdf();
     await connect();
     taskStatus = 'FAILURE';
     relatedDocument = duplicate ? '42' : null;
@@ -1203,7 +1215,7 @@ for (const duplicate of [false, true]) {
     if (!duplicate) {
       await popup.locator('#dismiss-results').click();
       await expect(popup.locator('#job-list li')).toHaveCount(0);
-      await popup.reload();
+      await reloadPdfPopup(source);
       await expect(popup.locator('#send-current')).toBeDisabled();
       await expect(popup.locator('#job-list li')).toHaveCount(0);
     }

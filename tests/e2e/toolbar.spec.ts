@@ -1,5 +1,5 @@
 import { browserLocale } from './locale.js';
-import { paddedPdf, samplePdf } from './pdf-fixture.js';
+import { paddedPdf, samplePdf, waitForNativePdfViewer } from './pdf-fixture.js';
 import type { CaptureRecord } from '../../src/data/sources.js';
 import {
   chromium,
@@ -320,19 +320,7 @@ for (const sourceType of ['get', 'post', 'single-use', 'blob'] as const) {
         await page.waitForURL(/^filesystem:/);
         await opener.close();
       } else await page.goto(navigationUrl);
-      await expect
-        .poll(() =>
-          page
-            .frames()
-            .some((frame) =>
-              frame
-                .url()
-                .startsWith(
-                  'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/',
-                ),
-            ),
-        )
-        .toBe(true);
+      const viewer = await waitForNativePdfViewer(page);
       if (sourceType === 'single-use') {
         // Chrome reports a loading tab even though this keeps the same document.
         await page.evaluate(() => {
@@ -342,15 +330,6 @@ for (const sourceType of ['get', 'post', 'single-use', 'blob'] as const) {
         await page.waitForURL(navigationUrl);
       }
       if (sourceType === 'get' || sourceType === 'blob') {
-        const viewer = page
-          .frames()
-          .find((frame) =>
-            frame
-              .url()
-              .startsWith(
-                'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/',
-              ),
-          )!;
         expect(viewer.parentFrame()).toBe(page.mainFrame());
         if (sourceType === 'blob') {
           const localViewer = new URL(page.url());
@@ -421,6 +400,7 @@ for (const sourceType of ['get', 'post', 'single-use', 'blob'] as const) {
           );
           const savePopup = await opened;
           await expect(savePopup.locator('#settings-panel')).toBeVisible();
+          await savePopup.bringToFront();
           const [download] = await Promise.all([
             savePopup.waitForEvent('download'),
             savePopup
@@ -432,6 +412,7 @@ for (const sourceType of ['get', 'post', 'single-use', 'blob'] as const) {
           expect(sourceMethods).toEqual(['GET']);
           expect(uploads).toHaveLength(0);
           await savePopup.close();
+          await page.bringToFront();
           await worker.evaluate(
             (settings) => chrome.storage.local.set({ settings }),
             { url: baseUrl, token },
@@ -534,19 +515,7 @@ for (const sourceType of ['get', 'post', 'single-use', 'blob'] as const) {
         await page.goto(`http://localhost:${address.port}/form`);
         await page.getByRole('button', { name: 'Open PDF' }).click();
         await page.waitForURL(sourceUrl);
-        await expect
-          .poll(() =>
-            page
-              .frames()
-              .some((frame) =>
-                frame
-                  .url()
-                  .startsWith(
-                    'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/',
-                  ),
-              ),
-          )
-          .toBe(true);
+        await waitForNativePdfViewer(page);
         const next = await openAction();
         await expect
           .poll(async () => {
@@ -713,19 +682,7 @@ for (const sourceType of ['get', 'post', 'single-use', 'blob'] as const) {
           targetId: evicted.popupId,
         });
         await page.goto(`http://localhost:${address.port}/oversize.pdf`);
-        await expect
-          .poll(() =>
-            page
-              .frames()
-              .some((frame) =>
-                frame
-                  .url()
-                  .startsWith(
-                    'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/',
-                  ),
-              ),
-          )
-          .toBe(true);
+        await waitForNativePdfViewer(page);
         expect(await sourceCache()).toEqual([
           {
             tabId: original.tabId,
@@ -737,20 +694,7 @@ for (const sourceType of ['get', 'post', 'single-use', 'blob'] as const) {
         await page.goto(`http://localhost:${address.port}/large-once.pdf`);
         const largeTab = await localTab;
         await expect(largeTab).toHaveURL(/^filesystem:.*large-once\.pdf$/);
-        await expect
-          .poll(() =>
-            largeTab
-              .mainFrame()
-              .childFrames()
-              .some((frame) =>
-                frame
-                  .url()
-                  .startsWith(
-                    'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/',
-                  ),
-              ),
-          )
-          .toBe(true);
+        await waitForNativePdfViewer(largeTab, largeTab.mainFrame());
         expect(largeRequests).toBe(1);
         await largeTab.close();
       }
